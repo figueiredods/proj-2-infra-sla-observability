@@ -22,3 +22,12 @@ venv/
 # Artefactos
 *.log
 *.tmp
+
+# Ficheiros de trabalho privados (nunca publicar)
+prompts_e_respostas/
+diversos/
+checkpoint*.md
+CLAUDE.md
+AGENTS.md
+CV_*.md
+estrutura_*.md
