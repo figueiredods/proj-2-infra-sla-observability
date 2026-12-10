@@ -183,3 +183,12 @@ def test_penalties_view_maps_target_met_to_zero_tier() -> None:
     assert "COALESCE(t.min_pct, c.target_pct)" in text
     assert "COALESCE(t.max_pct, c.target_pct)" in text
     assert "is_penalty_consistent" in text
+
+
+def test_views_do_not_aggregate_bit_columns_with_max_min() -> None:
+    """SQL Server rejeita MAX/MIN sobre bit (erro 8117): converter antes."""
+    bit_cols = set(re.findall(r"(\w+)\s+bit\b", _ddl_text(), flags=re.IGNORECASE))
+    assert bit_cols, "DDL deve declarar colunas bit"
+    for col in bit_cols:
+        pattern = rf"\b(MAX|MIN)\(\s*(\w+\.)?{col}\s*\)"
+        assert not re.search(pattern, _view_text(), flags=re.IGNORECASE), col
