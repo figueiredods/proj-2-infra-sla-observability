@@ -1,0 +1,24 @@
+{
+  "generated_at_utc": "2026-12-10T13:54:56+00:00",
+  "format": {
+    "encoding": "utf-8",
+    "separator": ",",
+    "decimal": "."
+  },
+  "datasets": {
+    "site_daily_coverage": 600,
+    "site_monthly_reliability": 40,
+    "contract_penalties": 40,
+    "dim_site": 20,
+    "dim_date": 30
+  },
+  "invariants": {
+    "device_days": 6000,
+    "eligible_plus_maintenance_1440": true,
+    "downtime_daily_eq_monthly": true,
+    "downtime_daily_eq_episodes": true,
+    "total_downtime_min": 18960,
+    "total_episode_min": 18960,
+    "total_monthly_downtime_min": 18960
+  }
+}

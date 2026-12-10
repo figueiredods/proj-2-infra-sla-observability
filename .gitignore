@@ -1,0 +1,24 @@
+# Dados gerados (camadas Bronze / Silver / Gold)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Segredos e ambiente
+.env
+.env.local
+!.env.example
+
+# Sistema / editores
+.DS_Store
+.idea/
+.vscode/
+
+# Artefactos
+*.log
+*.tmp

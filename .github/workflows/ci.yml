@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  PYTHONPATH: src:.
+  SPARK_LOCAL_IP: 127.0.0.1
+
+jobs:
+  pipeline:
+    name: Gerar, testar e correr a Silver
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Setup Java 17 (OpenJDK)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar dependências
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+
+      - name: Gerar camada Bronze
+        run: python3 src/generator/generate_data.py
+
+      - name: Suite de testes
+        run: python3 -m pytest tests -v
+
+      - name: Pipeline Silver
+        run: python3 -m transform.silver_job
+
+  sqlserver:
+    name: Integração com SQL Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      PYTHONPATH: src:.
+      SPARK_LOCAL_IP: 127.0.0.1
+      MSSQL_HOST: 127.0.0.1
+      MSSQL_PORT: "1433"
+      MSSQL_DATABASE: infra_sla
+      MSSQL_ADMIN_USER: sa
+      MSSQL_ADMIN_PASSWORD: "Str0ng!Passw0rd#2026"
+      MSSQL_APP_USER: infra_sla_app
+      MSSQL_APP_PASSWORD: "App!Passw0rd#2026"
+      MSSQL_TRUST_SERVER_CERTIFICATE: "true"
+      MSSQL_TEST: "1"
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Str0ng!Passw0rd#2026"
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Str0ng!Passw0rd#2026' -C -Q 'SELECT 1' -b -o /dev/null"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 30s
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Setup Java 17 (OpenJDK)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar dependências
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+
+      - name: Gerar camadas Bronze, Silver e Gold
+        run: |
+          python3 src/generator/generate_data.py
+          python3 -m transform.silver_job
+          python3 -m gold.gold_job
+
+      - name: Testes de integração SQL Server
+        run: python3 -m pytest tests/test_sqlserver_integration.py -v
