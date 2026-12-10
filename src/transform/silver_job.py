@@ -1,4 +1,15 @@
-"""Orquestrador do pipeline Silver (Bronze -> quarentena -> dedup -> Silver)."""
+"""Orquestrador do pipeline Silver (Bronze -> quarentena -> dedup -> Silver).
+
+Fluxo por execução:
+
+1. Lê as 4 tabelas Bronze (texto + linhagem) e conta as linhas.
+2. Valida com as 9 regras (`rules.py`): dimensões primeiro, depois factos.
+3. Deduplica os factos (`dedup.py`); as dimensões já vêm únicas.
+4. Escreve Silver e quarentena em Delta (snapshot) e o log em `_dq_runs`.
+
+Invariante verificada por tabela:
+    bronze_rows = silver_rows + quarantine_rows + duplicates_removed
+"""
 
 from __future__ import annotations
 
@@ -37,6 +48,17 @@ DIMENSION_TABLES: Final[frozenset[str]] = frozenset({"dim_site", "dim_device"})
 
 
 def _read_manifest(manifest_path: str | Path) -> dict:
+    """Lê o manifesto Bronze.
+
+    Args:
+        manifest_path: Caminho do `_manifest.json`.
+
+    Returns:
+        Conteúdo do manifesto.
+
+    Raises:
+        FileNotFoundError: Se o manifesto não existir.
+    """
     path = Path(manifest_path)
     if not path.is_file():
         raise FileNotFoundError(f"Manifesto Bronze não encontrado: {path}")
@@ -46,7 +68,19 @@ def _read_manifest(manifest_path: str | Path) -> dict:
 def _union_quarantine(
     rules_result: QuarantineResult, dedup_result: DedupResult
 ) -> DataFrame:
-    """Junta rejeições das regras e conflitos de deduplicação sem repetir."""
+    """Junta rejeições das regras e conflitos de deduplicação sem repetir.
+
+    Os dois conjuntos são disjuntos: a deduplicação só recebe linhas que as
+    regras aprovaram. `unionByName` alinha as colunas pelo nome, não pela
+    posição.
+
+    Args:
+        rules_result: Separação das regras.
+        dedup_result: Resultado da deduplicação.
+
+    Returns:
+        Quarentena completa da tabela.
+    """
     return rules_result.quarantine.unionByName(dedup_result.quarantine)
 
 
@@ -62,6 +96,22 @@ def _run_log_row(
     silver_rows: int,
     status: str,
 ) -> dict:
+    """Monta uma linha do log `_dq_runs` com as colunas do contrato.
+
+    Args:
+        run_id: Identificador único do run (`<batch_id>-<uuid12>`).
+        batch_id: Lote Bronze de origem.
+        run_ts: Instante de início do run (ISO 8601, UTC).
+        table_name: Tabela medida.
+        bronze_rows: Linhas lidas da Bronze.
+        quarantine_rows: Linhas rejeitadas.
+        duplicates_removed: Cópias removidas.
+        silver_rows: Linhas escritas na Silver.
+        status: `success` ou `failed`.
+
+    Returns:
+        Dicionário pronto para `write_run_log`.
+    """
     return {
         "run_id": run_id,
         "batch_id": batch_id,
@@ -92,6 +142,17 @@ def _write_failure_log(
     Reutiliza as linhas reais já produzidas para as tabelas concluídas e marca
     como `failed` apenas as que não chegaram a terminar. Uma falha não pode
     reescrever tabelas concluídas como `success` com contagens a zero.
+
+    Args:
+        spark: Sessão Spark ativa.
+        silver_dir: Raiz da Silver.
+        run_id: Identificador do run.
+        batch_id: Lote Bronze.
+        run_ts: Instante de início do run.
+        run_log_rows: Linhas `success` já produzidas.
+        bronze_counts: Linhas Bronze por tabela (podem faltar).
+        completed: Tabelas concluídas antes da falha.
+        error: Exceção original (só usada na mensagem de aviso).
     """
     rows = list(run_log_rows)
     rows.extend(
@@ -121,7 +182,22 @@ def run_silver_job(
     silver_dir: str | Path = DEFAULT_SILVER_DIR,
     spark: SparkSession | None = None,
 ) -> dict:
-    """Executa a Silver de ponta a ponta e devolve o resumo por tabela."""
+    """Executa a Silver de ponta a ponta e devolve o resumo por tabela.
+
+    Args:
+        bronze_dir: Pasta com os CSV Bronze.
+        manifest_path: Manifesto Bronze (fornece `batch_id`).
+        silver_dir: Raiz da Silver.
+        spark: Sessão a usar; por omissão cria uma.
+
+    Returns:
+        Resumo com `batch_id`, `run_id` e contagens por tabela.
+
+    Raises:
+        ValueError: Se a reconciliação falhar ou uma dimensão ficar vazia.
+        BronzeSchemaError: Se um cabeçalho divergir do contrato.
+        FileNotFoundError: Se faltar um CSV ou o manifesto.
+    """
     session = spark or get_spark_session()
     manifest = _read_manifest(manifest_path)
     batch_id = manifest["batch_id"]
@@ -135,6 +211,11 @@ def run_silver_job(
     run_log_rows: list[dict] = []
 
     def _cache(frame: DataFrame) -> DataFrame:
+        """Põe o frame em cache e regista-o para `unpersist` no `finally`.
+
+        Cada frame é contado e escrito; sem cache o Spark recalcularia toda a
+        linhagem (leitura do CSV + regras) em cada ação.
+        """
         cached.append(frame)
         return frame.cache()
 
@@ -229,11 +310,13 @@ def run_silver_job(
         )
         raise
     finally:
+        # Liberta a memória dos frames em cache mesmo que o job falhe.
         for frame in cached:
             frame.unpersist()
 
 
 def main() -> None:  # pragma: no cover - ponto de entrada CLI
+    """Corre a Silver com os caminhos por omissão e imprime o resumo JSON."""
     summary = run_silver_job()
     print(json.dumps(summary, indent=2))
 

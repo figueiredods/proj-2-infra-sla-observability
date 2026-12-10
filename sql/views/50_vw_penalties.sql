@@ -26,6 +26,7 @@ SELECT
     m.penalty_pct,
     m.penalty_eur,
     c.monthly_fee_eur,
+    -- 100.0 (e não 100) força aritmética decimal: evita a divisão inteira.
     CAST(
         c.monthly_fee_eur * m.penalty_pct / 100.0
         AS decimal(12, 2)
@@ -41,6 +42,9 @@ SELECT
 FROM gold.vw_sla_site_monthly AS m
 INNER JOIN gold.dim_sla_contract AS c
     ON c.site_id = m.site_id
+-- OUTER APPLY + TOP (1): no máximo uma faixa por linha mensal, logo o join
+-- nunca duplica meses (sem fan-out). OUTER mantém os meses sem faixa
+-- (disponibilidade nula), que ficam com tier_id NULL.
 OUTER APPLY (
     SELECT TOP (1)
         t.tier_id,
@@ -60,6 +64,8 @@ OUTER APPLY (
                 AND m.availability_pct <  COALESCE(t.max_pct, c.target_pct)
             )
           )
+    -- Desempate determinístico: se duas faixas servissem, ganha a de limite
+    -- inferior mais alto (a mais favorável ao cliente).
     ORDER BY t.min_pct DESC
 ) AS tier;
 GO

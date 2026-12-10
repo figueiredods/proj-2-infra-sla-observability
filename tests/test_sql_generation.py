@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,7 @@ BASE_ENV = {
 
 
 def test_defaults_for_local_environment() -> None:
+    """Sem variáveis opcionais, a config aponta para o contentor local."""
     config = SqlServerConfig.from_env(env=BASE_ENV, env_file=None)
     assert config.host == "127.0.0.1"
     assert config.port == 1433
@@ -36,6 +38,7 @@ def test_defaults_for_local_environment() -> None:
 
 
 def test_remote_host_never_trusts_certificate() -> None:
+    """Um host remoto nunca confia em certificados autoassinados."""
     env = dict(BASE_ENV, MSSQL_HOST="sql.example.com", MSSQL_TRUST_SERVER_CERTIFICATE="true")
     config = SqlServerConfig.from_env(env=env, env_file=None)
     assert config.trust_server_certificate is False
@@ -43,6 +46,7 @@ def test_remote_host_never_trusts_certificate() -> None:
 
 
 def test_jdbc_package_is_pinned() -> None:
+    """O driver JDBC tem versão fixa e pode ser sobreposto por variável."""
     config = SqlServerConfig.from_env(env=BASE_ENV, env_file=None)
     assert config.jdbc_package == "com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11"
     env = dict(BASE_ENV, MSSQL_JDBC_VERSION="12.6.4")
@@ -53,6 +57,7 @@ def test_jdbc_package_is_pinned() -> None:
 
 
 def test_missing_passwords_are_rejected() -> None:
+    """Sem passwords a config falha cedo, com o nome da variável."""
     with pytest.raises(ConfigError, match="MSSQL_ADMIN_PASSWORD"):
         SqlServerConfig.from_env(env={}, env_file=None)
     with pytest.raises(ConfigError, match="MSSQL_APP_PASSWORD"):
@@ -62,24 +67,30 @@ def test_missing_passwords_are_rejected() -> None:
 
 
 def test_invalid_port_is_rejected() -> None:
+    """Uma porta não numérica é rejeitada."""
     env = dict(BASE_ENV, MSSQL_PORT="abc")
     with pytest.raises(ConfigError, match="MSSQL_PORT"):
         SqlServerConfig.from_env(env=env, env_file=None)
 
 
 def test_invalid_identifier_is_rejected() -> None:
+    """Identificadores com caracteres perigosos são rejeitados (anti-injeção)."""
     env = dict(BASE_ENV, MSSQL_APP_USER="app]; DROP LOGIN sa;--")
     with pytest.raises(ConfigError, match="MSSQL_APP_USER"):
         SqlServerConfig.from_env(env=env, env_file=None)
 
 
 def test_parse_bool() -> None:
+    """Conversão de texto para booleano, com valor por omissão."""
     assert parse_bool("true") and parse_bool("1") and parse_bool("yes")
     assert not parse_bool("false") and not parse_bool("0")
     assert parse_bool(None, default=True)
 
 
-def test_env_file_is_loaded_without_overriding(tmp_path, monkeypatch) -> None:
+def test_env_file_is_loaded_without_overriding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O `.env` é lido (com `export` e aspas) sem sobrepor o ambiente."""
     env_file = tmp_path / ".env"
     env_file.write_text(
         "# comentário\nexport MSSQL_HOST=db.local\nMSSQL_PORT='1444'\n",
@@ -95,6 +106,7 @@ def test_env_file_is_loaded_without_overriding(tmp_path, monkeypatch) -> None:
 
 
 def test_split_batches_ignores_go_inside_statements() -> None:
+    """Só `GO` numa linha isolada separa batches."""
     script = """
     SELECT 1;
     GO
@@ -111,6 +123,7 @@ def test_split_batches_ignores_go_inside_statements() -> None:
 
 
 def test_render_sql_replaces_variables_and_fails_when_missing() -> None:
+    """Substitui `$(Var)`; `sql_literal` escapa aspas; variável em falta falha."""
     assert (
         render_sql("SELECT '$(Value)'", {"Value": "a'b"})
         == "SELECT 'a'b'"
@@ -123,6 +136,7 @@ def test_render_sql_replaces_variables_and_fails_when_missing() -> None:
 
 
 def test_compare_metrics_normalises_decimals() -> None:
+    """700.00 e 700.000 são iguais; 699.99 é diferença."""
     delta = {
         ("fact_sla_site_monthly", "rows"): 40,
         ("fact_sla_site_monthly", "sum_penalty_eur"): Decimal("700.00"),
@@ -143,11 +157,15 @@ def test_pymssql_byte_messages_are_decoded_for_audit() -> None:
     raw = "Falha forçada: rollback da promoção.".encode("utf-8")
 
     class _Cursor:
+        """Cursor falso que levanta um erro com a mensagem em bytes."""
         def execute(self, _batch: str) -> None:
+            """Simula a falha do pymssql: `(código, bytes)`."""
             raise RuntimeError(50003, raw)
 
     class _Connection:
+        """Ligação falsa que devolve o cursor falso."""
         def cursor(self) -> _Cursor:
+            """Devolve o cursor falso."""
             return _Cursor()
 
     assert describe_error(RuntimeError(50003, raw)) == (

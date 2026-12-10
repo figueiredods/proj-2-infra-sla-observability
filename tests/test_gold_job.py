@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 
 from gold.gold_job import run_gold_job
 from gold.penalties import load_penalty_tiers, quantize_availability, select_penalty_pct
@@ -30,12 +31,22 @@ EXPECTED_COUNTS = {
 
 @pytest.fixture(scope="module")
 def silver_available() -> None:
+    """Salta o módulo se a Silver real (`make silver`) ainda não existir."""
     if not (SILVER_DIR / "_dq_runs").is_dir():
         pytest.skip("Silver indisponível; corre `make silver` primeiro.")
 
 
 @pytest.fixture(scope="module")
-def gold_run(spark: SparkSession, tmp_path_factory, silver_available: None):
+def gold_run(
+    spark: SparkSession,
+    tmp_path_factory: pytest.TempPathFactory,
+    silver_available: None,
+) -> tuple[Path, dict[str, Any]]:
+    """Corre a Gold uma vez por módulo numa pasta temporária.
+
+    Returns:
+        `(pasta Gold, resumo devolvido por run_gold_job)`.
+    """
     gold_dir = tmp_path_factory.mktemp("gold") / "gold"
     summary = run_gold_job(
         silver_dir=SILVER_DIR,
@@ -46,11 +57,13 @@ def gold_run(spark: SparkSession, tmp_path_factory, silver_available: None):
     return gold_dir, summary
 
 
-def _read(spark: SparkSession, gold_dir: Path, table: str):
+def _read(spark: SparkSession, gold_dir: Path, table: str) -> DataFrame:
+    """Lê uma tabela Gold escrita pela fixture."""
     return spark.read.format("delta").load(str(gold_dir / table))
 
 
-def test_gold_counts_match_model(gold_run) -> None:
+def test_gold_counts_match_model(gold_run: tuple[Path, dict[str, Any]]) -> None:
+    """Contagens por tabela batem com o modelo (20 sites, 200 equip., 30 dias)."""
     _, summary = gold_run
     for table, expected in EXPECTED_COUNTS.items():
         assert summary["tables"][table] == expected, table
@@ -58,14 +71,20 @@ def test_gold_counts_match_model(gold_run) -> None:
     assert 0 < summary["tables"]["fact_outage_episode"] < 116
 
 
-def test_dim_date_flags_both_partial_months(spark, gold_run) -> None:
+def test_dim_date_flags_both_partial_months(
+    spark: SparkSession, gold_run: tuple[Path, dict[str, Any]]
+) -> None:
+    """Novembro e dezembro são marcados como meses parciais."""
     gold_dir, _ = gold_run
     rows = _read(spark, gold_dir, "dim_date").collect()
     assert {row["is_partial_month"] for row in rows} == {1}
     assert {row["month"] for row in rows} == {11, 12}
 
 
-def test_daily_minutes_are_reconciled(spark, gold_run) -> None:
+def test_daily_minutes_are_reconciled(
+    spark: SparkSession, gold_run: tuple[Path, dict[str, Any]]
+) -> None:
+    """Invariantes: 1440 min/dia e downtime diário = soma dos episódios."""
     gold_dir, _ = gold_run
     daily = _read(spark, gold_dir, "fact_sla_device_daily")
     episodes = _read(spark, gold_dir, "fact_outage_episode")
@@ -80,7 +99,10 @@ def test_daily_minutes_are_reconciled(spark, gold_run) -> None:
     assert {row["count"] for row in per_device} == {30}
 
 
-def test_every_offline_hour_belongs_to_an_episode(spark, gold_run) -> None:
+def test_every_offline_hour_belongs_to_an_episode(
+    spark: SparkSession, gold_run: tuple[Path, dict[str, Any]]
+) -> None:
+    """Cada hora `offline` da telemetria cai dentro de um episódio de falha."""
     gold_dir, _ = gold_run
     telemetry = spark.read.format("delta").load(
         str(SILVER_DIR / "fact_telemetry_hourly")
@@ -106,7 +128,10 @@ def test_every_offline_hour_belongs_to_an_episode(spark, gold_run) -> None:
     ) // 60
 
 
-def test_monthly_facts_and_penalties_are_reconciled(spark, gold_run) -> None:
+def test_monthly_facts_and_penalties_are_reconciled(
+    spark: SparkSession, gold_run: tuple[Path, dict[str, Any]]
+) -> None:
+    """Mensal = soma do diário; disponibilidade e penalidade recalculadas batem."""
     gold_dir, _ = gold_run
     daily = _read(spark, gold_dir, "fact_sla_device_daily").collect()
     devices = {
@@ -151,7 +176,10 @@ def test_monthly_facts_and_penalties_are_reconciled(spark, gold_run) -> None:
         ).quantize(Decimal("0.01"))
 
 
-def test_gold_job_is_idempotent(spark, gold_run) -> None:
+def test_gold_job_is_idempotent(
+    spark: SparkSession, gold_run: tuple[Path, dict[str, Any]]
+) -> None:
+    """Repetir a Gold dá o mesmo resumo e nenhuma linha duplicada."""
     gold_dir, first = gold_run
     second = run_gold_job(
         silver_dir=SILVER_DIR,
@@ -169,6 +197,7 @@ def test_gold_job_is_idempotent(spark, gold_run) -> None:
 def test_gold_aborts_when_latest_silver_run_failed(
     spark: SparkSession, tmp_path: Path
 ) -> None:
+    """Um último run Silver com uma tabela `failed` impede a Gold de correr."""
     silver_dir = tmp_path / "silver"
     run_ts = datetime(2026, 12, 9, 10, 0, 0)
     rows = [

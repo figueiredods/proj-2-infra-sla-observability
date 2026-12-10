@@ -1,4 +1,13 @@
-"""Dimensões da camada Gold, com schemas explícitos e chaves únicas."""
+"""Dimensões da camada Gold, com schemas explícitos e chaves únicas.
+
+Star Schema: as tabelas `dim_*` descrevem o contexto (onde, o quê, quando,
+que contrato) e as `fact_*` guardam as medidas (minutos, euros) com chaves
+para as dimensões. As views analíticas juntam factos e dimensões.
+
+Os schemas são strings DDL explícitas: o Spark não infere tipos a partir de
+objetos Python (que poderia transformar `Decimal` em `double`), e a tabela
+Delta fica com os mesmos tipos que o DDL do SQL Server.
+"""
 
 from __future__ import annotations
 
@@ -49,6 +58,15 @@ FACT_SITE_MONTHLY_SCHEMA = (
 
 
 def build_dim_date(spark: SparkSession, period: Period) -> DataFrame:
+    """Dimensão calendário: um dia por linha, com a marca de mês parcial.
+
+    Args:
+        spark: Sessão Spark ativa.
+        period: Janela do relatório.
+
+    Returns:
+        DataFrame com `DIM_DATE_SCHEMA`.
+    """
     rows = [
         (
             day,
@@ -62,6 +80,15 @@ def build_dim_date(spark: SparkSession, period: Period) -> DataFrame:
 
 
 def build_dim_site(spark: SparkSession, sites: Iterable[Mapping]) -> DataFrame:
+    """Dimensão de sites (atributos descritivos para filtros e segmentações).
+
+    Args:
+        spark: Sessão Spark ativa.
+        sites: Linhas de `dim_site` (Silver).
+
+    Returns:
+        DataFrame com `DIM_SITE_SCHEMA`.
+    """
     rows = [
         (
             str(site["site_id"]),
@@ -76,6 +103,15 @@ def build_dim_site(spark: SparkSession, sites: Iterable[Mapping]) -> DataFrame:
 
 
 def build_dim_device(spark: SparkSession, devices: Iterable[Mapping]) -> DataFrame:
+    """Dimensão de equipamentos, com a chave para o site.
+
+    Args:
+        spark: Sessão Spark ativa.
+        devices: Linhas de `dim_device` (Silver).
+
+    Returns:
+        DataFrame com `DIM_DEVICE_SCHEMA`.
+    """
     rows = [
         (
             str(device["device_id"]),
@@ -94,6 +130,19 @@ def build_dim_sla_contract(
     sites: Iterable[Mapping],
     contracts: Mapping[str, ContractTerms],
 ) -> DataFrame:
+    """Contrato SLA por site: meta de disponibilidade e mensalidade.
+
+    Args:
+        spark: Sessão Spark ativa.
+        sites: Linhas de `dim_site` (Silver).
+        contracts: Mensalidade por criticidade.
+
+    Returns:
+        DataFrame com `DIM_CONTRACT_SCHEMA`.
+
+    Raises:
+        KeyError: Se a criticidade de um site não tiver contrato.
+    """
     rows = [
         (
             str(site["site_id"]),
@@ -108,6 +157,15 @@ def build_dim_sla_contract(
 def build_dim_penalty_tier(
     spark: SparkSession, tiers: Iterable[PenaltyTier]
 ) -> DataFrame:
+    """Faixas de penalidade, para as views T-SQL recalcularem a faixa.
+
+    Args:
+        spark: Sessão Spark ativa.
+        tiers: Faixas configuradas.
+
+    Returns:
+        DataFrame com `DIM_PENALTY_TIER_SCHEMA`.
+    """
     rows = [
         (tier.tier_id, tier.min_pct, tier.max_pct, tier.penalty_pct)
         for tier in tiers
@@ -116,6 +174,15 @@ def build_dim_penalty_tier(
 
 
 def build_fact_incident(spark: SparkSession, incidents: Iterable[Mapping]) -> DataFrame:
+    """Facto de incidentes brutos (antes da fusão em episódios).
+
+    Args:
+        spark: Sessão Spark ativa.
+        incidents: Linhas de `fact_incident` (Silver).
+
+    Returns:
+        DataFrame com `FACT_INCIDENT_SCHEMA`.
+    """
     rows = [
         (
             str(incident["incident_id"]),
@@ -133,6 +200,15 @@ def build_fact_incident(spark: SparkSession, incidents: Iterable[Mapping]) -> Da
 
 
 def build_fact_outage_episode(spark: SparkSession, episodes: Iterable) -> DataFrame:
+    """Facto de episódios de falha consolidados (base de MTTR e MTBF).
+
+    Args:
+        spark: Sessão Spark ativa.
+        episodes: `OutageEpisode` calculados.
+
+    Returns:
+        DataFrame com `FACT_EPISODE_SCHEMA`.
+    """
     rows = [
         (
             episode.device_id,
@@ -147,6 +223,15 @@ def build_fact_outage_episode(spark: SparkSession, episodes: Iterable) -> DataFr
 
 
 def build_fact_device_daily(spark: SparkSession, daily: Iterable) -> DataFrame:
+    """Facto diário por equipamento (grão mais fino do SLA).
+
+    Args:
+        spark: Sessão Spark ativa.
+        daily: `DeviceDayMetrics` calculadas.
+
+    Returns:
+        DataFrame com `FACT_DEVICE_DAILY_SCHEMA`.
+    """
     rows = [
         (
             row.device_id,
@@ -165,6 +250,15 @@ def build_fact_device_daily(spark: SparkSession, daily: Iterable) -> DataFrame:
 def build_fact_site_monthly(
     spark: SparkSession, monthly: Iterable[SiteMonthMetrics]
 ) -> DataFrame:
+    """Facto mensal por site, com disponibilidade e penalidade.
+
+    Args:
+        spark: Sessão Spark ativa.
+        monthly: `SiteMonthMetrics` calculadas.
+
+    Returns:
+        DataFrame com `FACT_SITE_MONTHLY_SCHEMA`.
+    """
     rows = [
         (
             row.site_id,

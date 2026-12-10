@@ -39,18 +39,21 @@ VIEWS = {
 
 
 def _ddl_text() -> str:
+    """Concatena todos os scripts DDL, por ordem de nome."""
     return "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(DDL_DIR.glob("*.sql"))
     )
 
 
 def _view_text() -> str:
+    """Concatena todos os scripts de views, por ordem de nome."""
     return "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(VIEWS_DIR.glob("*.sql"))
     )
 
 
 def test_every_ddl_file_is_executable_and_reexecutable() -> None:
+    """Os DDL são idempotentes (guards IF ... IS NULL) e nunca fazem DROP TABLE."""
     files = sorted(DDL_DIR.glob("*.sql"))
     assert [path.name for path in files][:2] == ["00_database.sql", "01_login.sql"]
     for path in files:
@@ -64,6 +67,7 @@ def test_every_ddl_file_is_executable_and_reexecutable() -> None:
 
 
 def test_login_has_no_sa_privileges() -> None:
+    """O login da aplicação tem privilégio mínimo: sem sysadmin."""
     login = (DDL_DIR / "01_login.sql").read_text(encoding="utf-8")
     assert "CREATE LOGIN" in login
     assert "db_datareader" in login and "db_datawriter" in login
@@ -73,6 +77,7 @@ def test_login_has_no_sa_privileges() -> None:
 
 
 def test_gold_tables_and_staging_mirror_are_declared() -> None:
+    """Cada uma das 9 tabelas Gold tem espelho em `stg`."""
     text = _ddl_text()
     for table in GOLD_TABLES:
         assert re.search(rf"CREATE TABLE gold\.{table}\b", text), table
@@ -81,6 +86,7 @@ def test_gold_tables_and_staging_mirror_are_declared() -> None:
 
 
 def test_gold_constraints_and_utc_datetime2() -> None:
+    """Chaves, FK, CHECK das invariantes (1440 min) e datetime2 em UTC."""
     text = _ddl_text()
     assert "datetime2(0)" in text
     assert "PRIMARY KEY" in text
@@ -93,6 +99,7 @@ def test_gold_constraints_and_utc_datetime2() -> None:
 
 
 def test_all_views_exist_with_decimal_division() -> None:
+    """As 6 views existem e evitam divisão inteira (NULLIF + CAST decimal)."""
     text = _view_text()
     for view in VIEWS:
         assert f"gold.{view}" in text, view
@@ -104,6 +111,7 @@ def test_all_views_exist_with_decimal_division() -> None:
 
 
 def test_penalties_view_recalculates_tier_and_value() -> None:
+    """vw_penalties recalcula a faixa (OUTER APPLY) e o valor em euros."""
     text = (VIEWS_DIR / "50_vw_penalties.sql").read_text(encoding="utf-8")
     assert "dim_penalty_tier" in text
     assert "OUTER APPLY" in text
@@ -112,6 +120,7 @@ def test_penalties_view_recalculates_tier_and_value() -> None:
 
 
 def test_promotion_order_is_safe_and_atomic() -> None:
+    """Promoção atómica: apaga factos antes das dimensões e insere ao contrário."""
     sql = PROMOTE.read_text(encoding="utf-8")
     assert "SET XACT_ABORT ON" in sql
     assert "BEGIN TRANSACTION" in sql and "COMMIT TRANSACTION" in sql
@@ -150,6 +159,7 @@ def test_promotion_order_is_safe_and_atomic() -> None:
 
 
 def test_promotion_reconciles_counts_and_guards_empty_staging() -> None:
+    """A promoção compara contagens stg/gold e recusa staging vazio."""
     sql = PROMOTE.read_text(encoding="utf-8")
     assert "Contagem divergente" in sql
     for table in GOLD_TABLES:
@@ -161,6 +171,7 @@ def test_promotion_reconciles_counts_and_guards_empty_staging() -> None:
 
 @pytest.mark.parametrize("view", sorted(VIEWS))
 def test_view_file_declares_expected_view(view: str) -> None:
+    """Cada view é declarada exatamente num ficheiro."""
     matches = [
         path
         for path in VIEWS_DIR.glob("*.sql")
@@ -170,6 +181,7 @@ def test_view_file_declares_expected_view(view: str) -> None:
 
 
 def test_mtbf_counts_consolidated_episodes_not_raw_incidents() -> None:
+    """MTBF conta episódios consolidados, não incidentes brutos (evita dupla contagem)."""
     for name in ("20_vw_sla_site_monthly.sql", "30_vw_sla_device_monthly.sql"):
         text = (VIEWS_DIR / name).read_text(encoding="utf-8")
         failures = text.split("failures AS (", 1)[1].split(")\nSELECT", 1)[0]
@@ -178,6 +190,7 @@ def test_mtbf_counts_consolidated_episodes_not_raw_incidents() -> None:
 
 
 def test_penalties_view_maps_target_met_to_zero_tier() -> None:
+    """Meta cumprida mapeia para a faixa 0 % e há flag de consistência."""
     text = (VIEWS_DIR / "50_vw_penalties.sql").read_text(encoding="utf-8")
     assert "m.availability_pct >= c.target_pct" in text
     assert "COALESCE(t.min_pct, c.target_pct)" in text

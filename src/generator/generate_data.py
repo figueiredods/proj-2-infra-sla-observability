@@ -146,7 +146,15 @@ VENDOR_MODELS: Final[dict[str, tuple[str, ...]]] = {
 
 @dataclass(frozen=True)
 class GeneratorConfig:
-    """Configuração imutável de uma execução do gerador."""
+    """Configuração imutável de uma execução do gerador.
+
+    Attributes:
+        seed: Semente do RNG principal (mesma seed -> mesmos ficheiros).
+        n_sites: Número de sites.
+        n_devices: Número de equipamentos.
+        days: Dias de telemetria.
+        n_incidents: Incidentes a gerar antes da injeção de erros.
+    """
 
     seed: int = SEED
     n_sites: int = N_SITES
@@ -156,6 +164,7 @@ class GeneratorConfig:
 
     @property
     def n_hours(self) -> int:
+        """Número de horas de telemetria por equipamento (`days * 24`)."""
         return self.days * HOURS_PER_DAY
 
 
@@ -165,7 +174,15 @@ class GeneratorConfig:
 
 
 def generate_sites(rng: np.random.Generator, n_sites: int = N_SITES) -> pd.DataFrame:
-    """Gera a dimensão de sites (localizações geridas)."""
+    """Gera a dimensão de sites (localizações geridas).
+
+    Args:
+        rng: Gerador NumPy partilhado (a ordem das chamadas define o resultado).
+        n_sites: Número de sites.
+
+    Returns:
+        DataFrame `dim_site` com meta de SLA de 99,5 %.
+    """
     rows: list[dict[str, object]] = []
     for i in range(n_sites):
         city, region = CITIES[i % len(CITIES)]
@@ -191,7 +208,16 @@ def generate_sites(rng: np.random.Generator, n_sites: int = N_SITES) -> pd.DataF
 def generate_devices(
     rng: np.random.Generator, sites: pd.DataFrame, n_devices: int = N_DEVICES
 ) -> pd.DataFrame:
-    """Gera a dimensão de equipamentos de rede/infraestrutura."""
+    """Gera a dimensão de equipamentos de rede/infraestrutura.
+
+    Args:
+        rng: Gerador NumPy partilhado.
+        sites: Dimensão de sites já gerada.
+        n_devices: Número de equipamentos.
+
+    Returns:
+        DataFrame `dim_device`.
+    """
     site_ids = sites["site_id"].to_numpy()
     rows: list[dict[str, object]] = []
     for i in range(n_devices):
@@ -232,6 +258,14 @@ def generate_incidents(
     As janelas começam numa hora exata e duram um número inteiro de horas, o
     que permite derivar a telemetria horária sem ambiguidade. Se uma janela
     ultrapassar o fim do período, é cortada nesse limite.
+
+    Args:
+        rng: Gerador NumPy partilhado.
+        devices: Dimensão de equipamentos.
+        config: Parâmetros da execução.
+
+    Returns:
+        DataFrame `fact_incident`, ordenado por início e id.
     """
     n = config.n_incidents
     window_end = START_TS + pd.Timedelta(hours=config.n_hours)
@@ -275,7 +309,16 @@ def generate_incidents(
 def _build_state_map(
     incidents: pd.DataFrame, config: GeneratorConfig
 ) -> dict[tuple[str, int], str]:
-    """Mapeia (device_id, offset_horas) para o estado derivado do incidente."""
+    """Mapeia (device_id, offset_horas) para o estado derivado do incidente.
+
+    Args:
+        incidents: Incidentes gerados.
+        config: Parâmetros da execução.
+
+    Returns:
+        Estado por `(device_id, hora desde START_TS)`; horas ausentes são
+        `online`.
+    """
     state_map: dict[tuple[str, int], str] = {}
     for incident in incidents.itertuples(index=False):
         state = INCIDENT_TO_STATE.get(str(incident.availability_class))
@@ -289,6 +332,8 @@ def _build_state_map(
         for offset in range(start_offset, end_offset):
             key = (str(incident.device_id), offset)
             current = state_map.get(key, "online")
+            # Incidentes sobrepostos: fica o estado mais grave
+            # (offline > degraded > maintenance > online).
             if STATE_PRIORITY[state] > STATE_PRIORITY[current]:
                 state_map[key] = state
     return state_map
@@ -308,12 +353,27 @@ def generate_telemetry(
       `is_sla_breach=False` (uma ausência não é automaticamente uma quebra).
     - `emitted_ts` registra o instante de emissão da mensagem (UTC), útil para
       desempate de deduplicação na Silver.
+
+    Implementação vetorizada (NumPy): 200 equipamentos x 720 horas = 144 mil
+    linhas geradas sem ciclos Python linha a linha.
+
+    Args:
+        rng: Gerador NumPy partilhado.
+        devices: Dimensão de equipamentos.
+        incidents: Incidentes (fonte dos estados).
+        config: Parâmetros da execução.
+
+    Returns:
+        DataFrame `fact_telemetry_hourly` (ainda sem erros injetados).
     """
     hours = pd.date_range(START_TS, periods=config.n_hours, freq="h")
     n_devices = len(devices)
     n_hours = len(hours)
     n_rows = n_devices * n_hours
 
+    # Layout "equipamento-major": as primeiras n_hours linhas são do 1.º
+    # equipamento, as seguintes do 2.º, etc. `repeat` repete cada id n_hours
+    # vezes; `tile` repete a sequência de horas para cada equipamento.
     device_ids = np.repeat(devices["device_id"].to_numpy(), n_hours)
     site_ids = np.repeat(devices["site_id"].to_numpy(), n_hours)
     event_ts = np.tile(hours.to_numpy(), n_devices)
@@ -347,6 +407,7 @@ def generate_telemetry(
     # Estado derivado dos incidentes (prioridade offline > degraded > maintenance).
     states = np.full(n_rows, "online", dtype=object)
     state_map = _build_state_map(incidents, config)
+    # Posição da 1.ª linha de cada equipamento; linha = posição + offset.
     device_pos = {device_id: i * n_hours for i, device_id in enumerate(device_ids[::n_hours])}
     for (device_id, offset), state in state_map.items():
         states[device_pos[device_id] + offset] = state
@@ -420,6 +481,16 @@ def inject_dirty_data(
     Usa um RNG próprio (derivado da seed) para não alterar a sequência
     principal. As linhas afetadas por cada categoria são disjuntas entre si e
     nunca coincidem com medições `missing` válidas ou com horas de incidente.
+
+    Args:
+        datasets: Tabelas limpas por nome.
+        seed: Seed da execução (o RNG dos erros usa `seed + 7919`).
+
+    Returns:
+        `(tabelas com erros, contagem exata por tipo de erro)`.
+
+    Raises:
+        ValueError: Se não houver linhas candidatas suficientes.
     """
     rng = np.random.default_rng(seed + 7919)
     telemetry = datasets["fact_telemetry_hourly"].copy()
@@ -431,6 +502,8 @@ def inject_dirty_data(
         & (telemetry["availability_state"] == "online").to_numpy()
     )
     order = rng.permutation(candidates)
+    # Fatias consecutivas da mesma permutação: cada categoria recebe linhas
+    # diferentes, logo as contagens do manifesto são exatas (sem sobreposição).
 
     offsets = {
         "duplicates": 0,
@@ -562,6 +635,14 @@ def build_manifest(
 
     Separa explicitamente os erros sujos injetados das medições em falta
     válidas (`missing`), que são um estado de negócio e não um erro de dados.
+
+    Args:
+        datasets: Tabelas finais (com erros).
+        config: Parâmetros da execução.
+        dirty_counts: Contagens de `inject_dirty_data`.
+
+    Returns:
+        Manifesto serializável em JSON (inclui `batch_id`, período e contagens).
     """
     telemetry = datasets["fact_telemetry_hourly"]
     missing_measurements = int((telemetry["measurement_status"] == "missing").sum())
@@ -588,7 +669,14 @@ def build_manifest(
 def generate_dataset(
     config: GeneratorConfig = GeneratorConfig(),
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
-    """Gera todas as tabelas Bronze e o respetivo manifesto."""
+    """Gera todas as tabelas Bronze e o respetivo manifesto.
+
+    Args:
+        config: Parâmetros da execução.
+
+    Returns:
+        `(tabelas por nome, manifesto)`.
+    """
     rng = np.random.default_rng(config.seed)
     sites = generate_sites(rng, config.n_sites)
     devices = generate_devices(rng, sites, config.n_devices)
@@ -613,7 +701,16 @@ def write_bronze(
     output_dir: Path,
     manifest: dict[str, Any],
 ) -> list[Path]:
-    """Escreve cada tabela como CSV na pasta Bronze e o `_manifest.json`."""
+    """Escreve cada tabela como CSV na pasta Bronze e o `_manifest.json`.
+
+    Args:
+        datasets: Tabelas por nome.
+        output_dir: Pasta Bronze (criada se não existir).
+        manifest: Manifesto a gravar.
+
+    Returns:
+        Caminhos escritos (CSV + manifesto).
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for name, frame in datasets.items():
@@ -630,6 +727,11 @@ def write_bronze(
 
 
 def parse_args() -> argparse.Namespace:
+    """Lê `--output-dir` e `--seed` da linha de comandos.
+
+    Returns:
+        Argumentos interpretados.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",
@@ -647,6 +749,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """Gera a Bronze com os argumentos da CLI e imprime um resumo."""
     args = parse_args()
     config = GeneratorConfig(seed=args.seed)
     datasets, manifest = generate_dataset(config)

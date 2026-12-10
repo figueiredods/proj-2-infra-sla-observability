@@ -44,14 +44,30 @@ CONFLICT_CODE: Final[str] = "DUPLICATE_CONFLICT"
 
 @dataclass(frozen=True)
 class DedupResult:
-    """Resultado da deduplicação: linhas únicas e conflitos em quarentena."""
+    """Resultado da deduplicação: linhas únicas e conflitos em quarentena.
+
+    Attributes:
+        deduplicated: Uma linha por chave.
+        quarantine: Linhas em conflito, com `reasons = [DUPLICATE_CONFLICT]`.
+    """
 
     deduplicated: DataFrame
     quarantine: DataFrame
 
 
 def _business_columns(frame: DataFrame) -> list[str]:
-    """Colunas de negócio: exclui linhagem e a coluna auxiliar `reasons`."""
+    """Colunas de negócio: exclui linhagem e a coluna auxiliar `reasons`.
+
+    A linhagem (`source_file`, `batch_id`, `ingest_ts`) difere entre cópias
+    do mesmo registo; se entrasse no hash, cópias idênticas pareceriam
+    conflitos.
+
+    Args:
+        frame: DataFrame a analisar.
+
+    Returns:
+        Nomes das colunas de negócio, pela ordem do frame.
+    """
     return [
         column
         for column in frame.columns
@@ -60,7 +76,17 @@ def _business_columns(frame: DataFrame) -> list[str]:
 
 
 def _with_row_hash(frame: DataFrame) -> DataFrame:
-    """Hash determinístico da linha para desempate estável."""
+    """Hash determinístico da linha para desempate estável.
+
+    Args:
+        frame: DataFrame a marcar.
+
+    Returns:
+        O mesmo frame com a coluna `_row_hash` (SHA-256 hexadecimal).
+    """
+    # Concatena as colunas com o separador U+001F (Unit Separator), que não
+    # aparece em dados reais: assim ("ab", "c") e ("a", "bc") não colidem.
+    # Nulos viram U+0000 para se distinguirem da string vazia.
     columns = _business_columns(frame)
     payload = F.concat_ws(
         "\u001f",
@@ -73,12 +99,29 @@ def _with_row_hash(frame: DataFrame) -> DataFrame:
 
 
 def _empty_quarantine(frame: DataFrame) -> DataFrame:
-    """Quarentena vazia com o contrato de colunas (`reasons`)."""
+    """Quarentena vazia com o contrato de colunas (`reasons`).
+
+    Necessária para que `unionByName` com a quarentena das regras funcione
+    mesmo quando a deduplicação não rejeita nada.
+
+    Args:
+        frame: Frame cujo schema serve de modelo.
+
+    Returns:
+        DataFrame sem linhas, com as colunas de `frame` mais `reasons`.
+    """
     return frame.withColumn("reasons", F.array().cast("array<string>")).limit(0)
 
 
 def _key_is_present(key: tuple[str, ...]) -> Column:
-    """Verdadeiro só quando todas as colunas-chave têm valor utilizável."""
+    """Verdadeiro só quando todas as colunas-chave têm valor utilizável.
+
+    Args:
+        key: Colunas que formam a chave.
+
+    Returns:
+        Expressão booleana Spark: nenhuma coluna nula nem só com espaços.
+    """
     condition = F.lit(True)
     for column in key:
         as_text = F.col(column).cast("string")
@@ -93,6 +136,13 @@ def _dedup_telemetry(frame: DataFrame) -> DedupResult:
     agrupadas nem eliminadas em silêncio: passam intactas para a frente. As
     regras de quarentena já as apanham com `NULL_REQUIRED`; esta guarda é a
     segunda linha de defesa da deduplicação.
+
+    Args:
+        frame: Telemetria já validada pelas regras.
+
+    Returns:
+        `DedupResult` com uma linha por (`device_id`, `event_ts`) e quarentena
+        vazia (na telemetria uma reemissão não é conflito, é uma versão nova).
     """
     key = DEDUP_KEYS["fact_telemetry_hourly"]
     hashed = _with_row_hash(frame)
@@ -100,6 +150,10 @@ def _dedup_telemetry(frame: DataFrame) -> DedupResult:
     dedupable = hashed.filter(key_present)
     passthrough = hashed.filter(~key_present).drop("_row_hash")
 
+    # Janela por equipamento/hora: a 1.ª linha é a emissão mais recente.
+    # `desc_nulls_last` impede que um `emitted_ts` nulo ganhe à versão real;
+    # o hash desempata emissões no mesmo instante, para que o resultado seja
+    # idêntico em todas as execuções (idempotência).
     window = Window.partitionBy(*key).orderBy(
         F.col("emitted_ts").cast("timestamp").desc_nulls_last(),
         F.col("_row_hash").desc(),
@@ -118,9 +172,24 @@ def _dedup_telemetry(frame: DataFrame) -> DedupResult:
 def _dedup_with_conflict(
     frame: DataFrame, table_name: str
 ) -> DedupResult:
-    """Remove cópias idênticas e isola conflitos divergentes na quarentena."""
+    """Remove cópias idênticas e isola conflitos divergentes na quarentena.
+
+    Num incidente ou numa dimensão não há critério fiável para escolher entre
+    duas versões diferentes do mesmo registo. Em vez de adivinhar, todas as
+    versões vão para quarentena e nenhuma chega à Silver.
+
+    Args:
+        frame: Linhas válidas da tabela.
+        table_name: `fact_incident`, `dim_site` ou `dim_device`.
+
+    Returns:
+        `DedupResult` com as chaves sem conflito (uma linha cada) e todas as
+        linhas das chaves em conflito.
+    """
     key = DEDUP_KEYS[table_name]
     hashed = _with_row_hash(frame)
+
+    # Mais de um hash distinto para a mesma chave = payloads divergentes.
 
     hashes_per_key = hashed.groupBy(*key).agg(
         F.countDistinct("_row_hash").alias("_hash_count")
@@ -134,6 +203,7 @@ def _dedup_with_conflict(
         "reasons", F.array(F.lit(CONFLICT_CODE))
     )
 
+    # `left_anti` = linhas cuja chave NÃO está em conflito.
     clean = hashed.join(conflict_keys, on=list(key), how="left_anti")
     # Cópias idênticas partilham o hash; mantém-se uma ocorrência estável.
     window = Window.partitionBy(*key).orderBy(F.col("_row_hash").asc())
@@ -146,7 +216,18 @@ def _dedup_with_conflict(
 
 
 def deduplicate_table(frame: DataFrame, table_name: str) -> DedupResult:
-    """Aplica a política de deduplicação adequada à tabela."""
+    """Aplica a política de deduplicação adequada à tabela.
+
+    Args:
+        frame: Linhas válidas da tabela.
+        table_name: Nome da tabela Silver.
+
+    Returns:
+        `DedupResult` da política aplicada.
+
+    Raises:
+        ValueError: Se a tabela não tiver regra de deduplicação.
+    """
     if table_name not in DEDUP_KEYS:
         raise ValueError(f"Tabela sem regra de deduplicação: {table_name}")
     if table_name == "fact_telemetry_hourly":
@@ -159,7 +240,14 @@ def deduplicate_table(frame: DataFrame, table_name: str) -> DedupResult:
 def deduplicate_tables(
     valid_frames: dict[str, DataFrame]
 ) -> dict[str, DedupResult]:
-    """Deduplica um conjunto de tabelas válidas, devolvendo um resultado por tabela."""
+    """Deduplica um conjunto de tabelas válidas, devolvendo um resultado por tabela.
+
+    Args:
+        valid_frames: Linhas válidas por nome de tabela.
+
+    Returns:
+        `DedupResult` por tabela; tabelas sem regra são ignoradas.
+    """
     results: dict[str, DedupResult] = {}
     for table_name, frame in valid_frames.items():
         if table_name in DEDUP_KEYS:

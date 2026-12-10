@@ -56,22 +56,63 @@ class InvariantError(ValueError):
 
 
 def _dec(value: Any, quantum: Decimal) -> Decimal | None:
+    """Converte para `Decimal` arredondado (HALF_UP), tratando `NaN` como nulo.
+
+    O pandas representa nulos numéricos como `float('nan')`; sem este teste
+    `Decimal('nan')` passaria a comparação e escreveria "NaN" no CSV.
+
+    Args:
+        value: Valor vindo do pandas.
+        quantum: Casas decimais (`TWO_PLACES` ou `SIX_PLACES`).
+
+    Returns:
+        Valor arredondado, ou `None` se for nulo/NaN.
+    """
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
     return Decimal(str(value)).quantize(quantum, rounding=ROUND_HALF_UP)
 
 
 def _month_start(values: pd.Series) -> pd.Series:
+    """Primeiro dia do mês de cada valor (datas ou timestamps).
+
+    Args:
+        values: Série de datas/timestamps.
+
+    Returns:
+        Série de `datetime.date` no dia 1 do mês.
+    """
     stamps = pd.to_datetime(values)
     return stamps.dt.to_period("M").dt.to_timestamp().dt.date
 
 
 def _device_site(tables: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    """Ponte equipamento -> site (para subir factos diários ao site).
+
+    Args:
+        tables: Tabelas Gold.
+
+    Returns:
+        DataFrame `device_id, site_id`.
+    """
     return tables["dim_device"][["device_id", "site_id"]]
 
 
 def _penalty_tiers(frame: pd.DataFrame) -> tuple[PenaltyTier, ...]:
+    """Reconstrói as faixas a partir de `dim_penalty_tier` (Gold).
+
+    Recalcular com as faixas *gravadas* (e não com o CSV de configuração)
+    prova que a Gold é autoconsistente.
+
+    Args:
+        frame: Tabela `dim_penalty_tier` em pandas.
+
+    Returns:
+        Faixas como `PenaltyTier`.
+    """
+
     def opt(value: Any) -> Decimal | None:
+        """`Decimal` opcional: nulo/NaN -> `None` (= meta do site)."""
         if value is None or (isinstance(value, float) and pd.isna(value)):
             return None
         return Decimal(str(value))
@@ -88,21 +129,36 @@ def _penalty_tiers(frame: pd.DataFrame) -> tuple[PenaltyTier, ...]:
 
 
 def check_invariants(tables: Mapping[str, pd.DataFrame]) -> dict[str, Any]:
-    """Valida as invariantes; devolve o resumo ou lança `InvariantError`."""
+    """Valida as invariantes; devolve o resumo ou lança `InvariantError`.
+
+    Args:
+        tables: Tabelas Gold em pandas.
+
+    Returns:
+        Resumo das invariantes verificadas e totais de minutos (vai para o
+        manifesto do export).
+
+    Raises:
+        InvariantError: Na primeira invariante que falhar.
+    """
     daily = tables["fact_sla_device_daily"]
     episodes = tables["fact_outage_episode"]
     monthly = tables["fact_sla_site_monthly"]
 
+    # 1) eligible + maintenance = 1440 em todas as linhas equipamento/dia.
     bad_days = daily[daily["eligible_min"] + daily["maintenance_min"] != MINUTES_PER_DAY]
     if not bad_days.empty:
         raise InvariantError(
             f"{len(bad_days)} equipamento/dia com eligible + maintenance != 1440."
         )
 
+    # 2) Não pode haver mais minutos em falha do que minutos elegíveis.
     over = daily[daily["downtime_min"] > daily["eligible_min"]]
     if not over.empty:
         raise InvariantError(f"{len(over)} equipamento/dia com downtime > elegível.")
 
+    # 3) Diário somado por site/mês = mensal. `outer` + `fillna(0)` apanha
+    #    também meses que existem só de um dos lados.
     with_site = daily.merge(_device_site(tables), on="device_id", how="left")
     if with_site["site_id"].isna().any():
         raise InvariantError("Factos diários com equipamento sem site.")
@@ -128,6 +184,7 @@ def check_invariants(tables: Mapping[str, pd.DataFrame]) -> dict[str, Any]:
             f"{len(diverging)} site/mês com minutos diários != mensais."
         )
 
+    # 4) Downtime diário somado por equipamento = soma dos episódios.
     per_device_daily = daily.groupby("device_id")["downtime_min"].sum()
     per_device_episodes = episodes.groupby("device_id")["duration_min"].sum()
     joined = pd.concat(
@@ -152,7 +209,14 @@ def check_invariants(tables: Mapping[str, pd.DataFrame]) -> dict[str, Any]:
 
 
 def build_site_daily_coverage(tables: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
-    """Indisponibilidade e cobertura de medição por site/dia."""
+    """Indisponibilidade e cobertura de medição por site/dia.
+
+    Args:
+        tables: Tabelas Gold em pandas.
+
+    Returns:
+        Dataset `site_daily_coverage` (espelho de `vw_sla_site_daily`).
+    """
     daily = tables["fact_sla_device_daily"].merge(
         _device_site(tables), on="device_id", how="inner"
     )
@@ -174,6 +238,7 @@ def build_site_daily_coverage(tables: Mapping[str, pd.DataFrame]) -> pd.DataFram
         else _dec(Decimal(eligible - downtime) * 100 / Decimal(eligible), SIX_PLACES)
         for eligible, downtime in zip(grouped["eligible_min"], grouped["downtime_min"])
     ]
+    # Cobertura = horas com medição válida / horas possíveis (24 por equipamento).
     grouped["coverage_pct"] = [
         _dec(Decimal(ok) * 100 / Decimal(days * 24), SIX_PLACES)
         for ok, days in zip(grouped["ok_hours"], grouped["device_days"])
@@ -190,7 +255,19 @@ def build_site_daily_coverage(tables: Mapping[str, pd.DataFrame]) -> pd.DataFram
 
 
 def build_site_monthly_reliability(tables: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
-    """SLA mensal por site com MTTR e MTBF (mesmas regras de vw_sla_site_monthly)."""
+    """SLA mensal por site com MTTR e MTBF (mesmas regras de vw_sla_site_monthly).
+
+    - MTTR = minutos de reparação / episódios reparados (sem censurados),
+      atribuídos ao mês de fim.
+    - MTBF = minutos disponíveis (elegível - downtime) / episódios iniciados
+      no mês.
+
+    Args:
+        tables: Tabelas Gold em pandas.
+
+    Returns:
+        Dataset `site_monthly_reliability`.
+    """
     episodes = tables["fact_outage_episode"].merge(
         _device_site(tables), on="device_id", how="inner"
     )
@@ -216,6 +293,7 @@ def build_site_monthly_reliability(tables: Mapping[str, pd.DataFrame]) -> pd.Dat
     monthly["month_start"] = _month_start(monthly["month_start"])
     dim_date = tables["dim_date"].copy()
     dim_date["month_start"] = _month_start(dim_date["date_key"])
+    # Um mês é parcial se algum dos seus dias estiver marcado como parcial.
     partial = dim_date.groupby("month_start")["is_partial_month"].max().reset_index()
 
     result = (
@@ -256,8 +334,21 @@ def build_site_monthly_reliability(tables: Mapping[str, pd.DataFrame]) -> pd.Dat
 def build_contract_penalties(
     tables: Mapping[str, pd.DataFrame], reliability: pd.DataFrame
 ) -> pd.DataFrame:
-    """Penalidade por contrato/mês com a faixa recalculada e controlo de consistência."""
+    """Penalidade por contrato/mês com a faixa recalculada e controlo de consistência.
+
+    Args:
+        tables: Tabelas Gold em pandas.
+        reliability: Resultado de `build_site_monthly_reliability`.
+
+    Returns:
+        Dataset `contract_penalties`, com `is_penalty_consistent = 1` em
+        todas as linhas.
+
+    Raises:
+        InvariantError: Se alguma penalidade da Gold divergir do recálculo.
+    """
     tiers = _penalty_tiers(tables["dim_penalty_tier"])
+    # Índice inverso % -> faixas, para obter o `tier_id` a partir da % escolhida.
     tier_by_pct = {}
     for tier in tiers:
         tier_by_pct.setdefault(tier.penalty_pct, []).append(tier.tier_id)
@@ -287,6 +378,8 @@ def build_contract_penalties(
         target = Decimal(str(row.target_pct))
         pct = select_penalty_pct(availability, target, tiers)
         candidates = tier_by_pct.get(pct, [])
+        # Sem disponibilidade, ou % partilhada por várias faixas: não há faixa
+        # única a mostrar, e o `tier_id` fica nulo em vez de adivinhado.
         tier_ids.append(
             None if availability is None or len(candidates) != 1 else candidates[0]
         )
@@ -319,7 +412,18 @@ def build_contract_penalties(
 
 
 def build_datasets(tables: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Constrói todos os datasets (funções puras sobre pandas)."""
+    """Constrói todos os datasets (funções puras sobre pandas).
+
+    Args:
+        tables: Tabelas Gold em pandas.
+
+    Returns:
+        Dataset por nome de ficheiro (sem extensão).
+
+    Raises:
+        KeyError: Se faltar alguma tabela de `REQUIRED_TABLES`.
+        InvariantError: Se as penalidades forem inconsistentes.
+    """
     missing = [table for table in REQUIRED_TABLES if table not in tables]
     if missing:
         raise KeyError(f"Tabelas Gold em falta: {missing}")
@@ -338,7 +442,16 @@ def write_datasets(
     output_dir: str | Path,
     invariants: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Grava CSV UTF-8 (separador vírgula, decimal ponto) e um manifesto."""
+    """Grava CSV UTF-8 (separador vírgula, decimal ponto) e um manifesto.
+
+    Args:
+        datasets: Datasets por nome.
+        output_dir: Pasta de destino (criada se não existir).
+        invariants: Resumo de `check_invariants`.
+
+    Returns:
+        O manifesto gravado em `_export_manifest.json`.
+    """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
@@ -358,7 +471,18 @@ def write_datasets(
 
 
 def read_gold_tables(spark: Any, gold_dir: str | Path) -> dict[str, pd.DataFrame]:
-    """Lê as tabelas Gold (Delta) para pandas; volumes pequenos (<= 10^4 linhas)."""
+    """Lê as tabelas Gold (Delta) para pandas; volumes pequenos (<= 10^4 linhas).
+
+    Args:
+        spark: Sessão Spark ativa.
+        gold_dir: Raiz da Gold.
+
+    Returns:
+        Tabelas em pandas por nome.
+
+    Raises:
+        FileNotFoundError: Se faltar alguma tabela.
+    """
     base = Path(gold_dir)
     tables: dict[str, pd.DataFrame] = {}
     for table in REQUIRED_TABLES:
@@ -374,7 +498,19 @@ def export_powerbi(
     output_dir: str | Path = DEFAULT_OUTPUT_DIR,
     spark: Any | None = None,
 ) -> dict[str, Any]:
-    """Lê a Gold, valida invariantes, constrói e grava os datasets."""
+    """Lê a Gold, valida invariantes, constrói e grava os datasets.
+
+    Args:
+        gold_dir: Raiz da Gold.
+        output_dir: Pasta dos CSV.
+        spark: Sessão a usar; por omissão cria uma.
+
+    Returns:
+        Manifesto do export.
+
+    Raises:
+        InvariantError: Se alguma invariante falhar (nada é escrito).
+    """
     if spark is None:
         from transform.spark_session import get_spark_session
 
@@ -386,6 +522,11 @@ def export_powerbi(
 
 
 def main(argv: Sequence[str] | None = None) -> None:  # pragma: no cover - CLI
+    """Ponto de entrada CLI (`make export-pbi`).
+
+    Args:
+        argv: Argumentos da linha de comandos; `None` usa `sys.argv`.
+    """
     parser = argparse.ArgumentParser(description="Gold (Delta) -> CSV Power BI")
     parser.add_argument("--gold-dir", default=str(DEFAULT_GOLD_DIR))
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))

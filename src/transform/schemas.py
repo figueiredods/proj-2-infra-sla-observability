@@ -1,4 +1,9 @@
-"""Schemas da camada Bronze (cabeçalhos) e tipos de destino da Silver."""
+"""Schemas da camada Bronze (cabeçalhos) e tipos de destino da Silver.
+
+A Bronze é um contrato de *formato* (nomes e ordem das colunas, tudo texto);
+a Silver é um contrato de *tipos*. Separar os dois permite rejeitar valores
+inválidos linha a linha (quarentena) em vez de falhar o ficheiro inteiro.
+"""
 
 from __future__ import annotations
 
@@ -76,6 +81,8 @@ LINEAGE_COLUMNS: Final[tuple[str, ...]] = ("source_file", "batch_id", "ingest_ts
 
 # ---------------------------------------------------------------------------
 # Silver: tipos de destino.
+# `DecimalType` em vez de `DoubleType` para percentagens e coordenadas: somas
+# e comparações de SLA têm de ser exatas (ex.: 99.50 não pode ser 99.4999...).
 # ---------------------------------------------------------------------------
 
 SILVER_SCHEMAS: Final[dict[str, StructType]] = {
@@ -140,7 +147,17 @@ SILVER_SCHEMAS: Final[dict[str, StructType]] = {
 
 
 def expected_header(table_name: str) -> tuple[str, ...]:
-    """Devolve o cabeçalho Bronze esperado para uma tabela."""
+    """Devolve o cabeçalho Bronze esperado para uma tabela.
+
+    Args:
+        table_name: Nome da tabela Bronze.
+
+    Returns:
+        Tuplo com os nomes das colunas, pela ordem do CSV.
+
+    Raises:
+        ValueError: Se a tabela não fizer parte do contrato.
+    """
     try:
         return BRONZE_HEADERS[table_name]
     except KeyError as exc:

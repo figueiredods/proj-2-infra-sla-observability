@@ -1,13 +1,23 @@
-"""Fixtures partilhadas da suite de testes."""
+"""Fixtures partilhadas da suite de testes.
+
+Também acrescenta `src/` ao `sys.path`, para que os testes importem
+`transform`, `gold`, `load` e `export` como pacotes de topo, tal como os
+scripts do `Makefile`.
+"""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:  # só para anotações; o import real é tardio (JVM).
+    from pyspark.sql import SparkSession
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -30,8 +40,15 @@ def _ensure_java_home() -> None:
 
 
 @pytest.fixture(scope="session")
-def spark():
-    """SparkSession partilhada e configurada para Delta Lake."""
+def spark() -> Iterator[SparkSession]:
+    """SparkSession partilhada e configurada para Delta Lake.
+
+    `scope="session"`: arrancar a JVM custa segundos, por isso uma única
+    sessão serve toda a suite e é parada no fim.
+
+    Yields:
+        Sessão Spark local com Delta Lake e timezone UTC.
+    """
     _ensure_java_home()
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
 

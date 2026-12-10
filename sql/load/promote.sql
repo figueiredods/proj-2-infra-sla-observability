@@ -8,7 +8,10 @@
      $(ForceFailure)  0 ou 1
 */
 
+-- NOCOUNT: sem mensagens "n rows affected" a poluir o pymssql.
 SET NOCOUNT ON;
+-- XACT_ABORT: qualquer erro de execução (FK, CHECK, THROW) anula a transação
+-- inteira, em vez de deixar instruções parciais aplicadas.
 SET XACT_ABORT ON;
 
 BEGIN TRY
@@ -93,6 +96,7 @@ BEGIN TRY
     FROM stg.fact_sla_site_monthly;
 
     /* 4. Reconciliação staging <-> gold, tabela a tabela. */
+    -- Variável de tabela: contagens stg vs gold lidas DENTRO da transação.
     DECLARE @counts TABLE (
         table_name  varchar(64) NOT NULL,
         stg_rows    bigint      NOT NULL,
@@ -147,6 +151,7 @@ BEGIN TRY
     COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH
+    -- Desfaz tudo e relança o erro original para o carregador o auditar.
     IF @@TRANCOUNT > 0
         ROLLBACK TRANSACTION;
     THROW;

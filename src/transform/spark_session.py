@@ -26,7 +26,13 @@ DEFAULT_APP_NAME = "infra-sla-silver"
 
 
 def _ensure_java_home() -> None:
-    """Usa Java 17 quando disponível e `JAVA_HOME` não estiver definido."""
+    """Usa Java 17 quando disponível e `JAVA_HOME` não estiver definido.
+
+    O Spark 4 só suporta Java 17/21. Em macOS, `/usr/libexec/java_home -v 17`
+    devolve a instalação certa mesmo que o Java por omissão da shell seja
+    outro (ex.: 25 via sdkman). Noutros sistemas o comando não existe e a
+    função não faz nada (`OSError`), deixando o `JAVA_HOME` do ambiente/CI.
+    """
     if os.environ.get("JAVA_HOME"):
         return
     try:
@@ -51,6 +57,16 @@ def get_spark_session(
 
     Se já existir uma sessão ativa no processo, reutiliza-a para evitar
     múltiplos contextos Spark (que não são suportados no mesmo processo).
+
+    Args:
+        app_name: Nome da aplicação Spark (visível nos logs).
+        extra_packages: Coordenadas Maven adicionais a carregar no arranque.
+
+    Returns:
+        A sessão ativa ou uma nova sessão local configurada.
+
+    Raises:
+        RuntimeError: Se já existir uma sessão ativa sem os pacotes pedidos.
     """
     requested = tuple(extra_packages or ())
     active = SparkSession.getActiveSession()
@@ -67,6 +83,8 @@ def get_spark_session(
         return active
 
     _ensure_java_home()
+    # Evita que o Spark tente resolver o hostname da máquina (lento ou
+    # falhado em redes de escritório/VPN); tudo corre em local.
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
 
     warehouse_dir = Path(tempfile.gettempdir()) / "infra_sla_spark_warehouse"
@@ -74,9 +92,13 @@ def get_spark_session(
     builder = (
         SparkSession.builder.appName(app_name)
         .master(os.getenv("SPARK_MASTER", "local[2]"))
+        # UTC fixo: `to_date(event_ts)` e os limites de dia/mês não podem
+        # depender do fuso horário da máquina que corre o job.
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.warehouse.dir", str(warehouse_dir))
         .config("spark.jars.ivy", str(ivy_dir))
+        # Volumes pequenos (~150 mil linhas): 4 partições em vez das 200 por
+        # omissão evitam centenas de tarefas vazias; sem UI para poupar portas.
         .config("spark.sql.shuffle.partitions", "4")
         .config("spark.ui.enabled", "false")
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 
 from transform.schemas import SILVER_SCHEMAS
 from transform.silver_job import run_silver_job
@@ -44,11 +44,13 @@ EXPECTED = {
 
 @pytest.fixture(scope="module")
 def bronze_available() -> None:
+    """Salta o módulo se a massa Bronze (`make generate`) não existir."""
     if not (BRONZE_DIR / "fact_telemetry_hourly.csv").is_file():
         pytest.skip("Massa Bronze indisponível; corre `make generate` primeiro.")
 
 
 def _silver_counts(spark: SparkSession, silver_dir: Path) -> dict[str, int]:
+    """Conta as linhas de cada tabela Silver gravada em Delta."""
     return {
         table: spark.read.format("delta")
         .load(str(silver_dir / table))
@@ -84,6 +86,7 @@ def assert_silver_dtypes(spark: SparkSession, silver_dir: Path) -> None:
 def test_silver_job_acceptance(
     spark: SparkSession, tmp_path: Path, bronze_available: None
 ) -> None:
+    """Aceitação com seed 42: contagens, reconciliação, quarentena, tipos e run log."""
     silver_dir = tmp_path / "silver"
     summary = run_silver_job(
         bronze_dir=BRONZE_DIR,
@@ -138,6 +141,7 @@ def test_silver_job_acceptance(
 def test_silver_job_is_idempotent(
     spark: SparkSession, tmp_path: Path, bronze_available: None
 ) -> None:
+    """Dois runs dão as mesmas tabelas; o run log é append-only (2 runs)."""
     silver_dir = tmp_path / "silver"
     first = run_silver_job(
         bronze_dir=BRONZE_DIR,
@@ -223,6 +227,7 @@ def _write_bronze(directory: Path) -> None:
 def test_reconciliation_with_dedup_conflicts(
     spark: SparkSession, tmp_path: Path
 ) -> None:
+    """Duplicados divergentes vão para quarentena e não contam como removidos."""
     bronze_dir = tmp_path / "bronze"
     _write_bronze(bronze_dir)
     silver_dir = tmp_path / "silver"
@@ -345,7 +350,8 @@ def test_failure_log_reuses_completed_rows(
     original = silver_job_module.write_silver_table
     calls = {"count": 0}
 
-    def _flaky(table: str, frame, directory) -> Path:
+    def _flaky(table: str, frame: DataFrame, directory: Path) -> Path:
+        """Substituto de `write_silver_table` que falha na segunda tabela."""
         calls["count"] += 1
         if calls["count"] == 2:
             raise RuntimeError("falha forçada no teste")

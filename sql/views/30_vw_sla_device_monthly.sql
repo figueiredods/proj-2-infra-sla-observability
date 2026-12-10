@@ -25,6 +25,8 @@ WITH device_month AS (
 mttr AS (
     SELECT
         e.device_id,
+        -- Mês do FIM do episódio. O -1 segundo faz um fim às 00:00 de dia 1
+        -- contar no mês anterior (o episódio terminou nesse mês, à meia-noite).
         CAST(
             DATEADD(month, DATEDIFF(month, 0, DATEADD(second, -1, e.end_ts)), 0)
             AS date
@@ -34,6 +36,8 @@ mttr AS (
             AS decimal(12, 2)
         ) AS mttr_min
     FROM gold.fact_outage_episode AS e
+    -- Episódios censurados (ainda abertos no fim da janela) não têm duração
+    -- real conhecida: entrariam no MTTR com um valor artificialmente baixo.
     WHERE e.is_censored = 0
     GROUP BY
         e.device_id,
@@ -43,6 +47,7 @@ mttr AS (
         )
 ),
 failures AS (
+    -- MTBF: uma falha = um episódio consolidado, contado no mês de INÍCIO.
     SELECT
         e.device_id,
         CAST(
@@ -98,6 +103,7 @@ SELECT
                  / CAST(f.failure_count AS decimal(18, 6))
         END AS decimal(12, 2)
     ) AS mtbf_min
+-- Todas as CTE estão ao grão (equipamento, mês): os joins são 1:1 (sem fan-out).
 FROM device_month AS dm
 INNER JOIN gold.dim_device AS dev
     ON dev.device_id = dm.device_id

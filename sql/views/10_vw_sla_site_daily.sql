@@ -7,6 +7,7 @@ GO
 
 CREATE OR ALTER VIEW gold.vw_sla_site_daily
 AS
+-- Primeiro agrega equipamento -> site/dia; só depois junta dim_site (1:1).
 WITH site_daily AS (
     SELECT
         dev.site_id,
@@ -36,6 +37,8 @@ SELECT
     sd.ok_hours,
     CAST(
         CASE
+            -- Dia inteiro em manutenção: disponibilidade indefinida (NULL),
+            -- não 0 % nem 100 %.
             WHEN sd.eligible_min = 0 THEN NULL
             ELSE 100.0 * (sd.eligible_min - sd.downtime_min)
                  / NULLIF(sd.eligible_min, 0)
