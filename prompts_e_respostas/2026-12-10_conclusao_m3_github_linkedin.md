@@ -122,7 +122,7 @@ Revisão estática de `sql/load/promote.sql`, `src/load/sqlserver.py` e `src/loa
 Reescrito em `./README.md`: cabeçalho centrado, 8 badges (Python, PySpark, Delta Lake, SQL Server, Docker, pytest, Power BI, GitHub Actions), tabela de destaques técnicos, tabela de resultados medidos, diagrama **Mermaid** Medallion + versão ASCII colapsável, stack, quickstart, estrutura, Silver (regras e contagens), Gold (modelo e regras), penalidades, views e carga atómica, Power BI, critérios de aceitação, limitações, histórico.
 
 Nota: o badge pytest é estático (96 passed). Depois do primeiro push, trocar pelo badge dinâmico do workflow:
-`![CI](https://github.com/figueiredods/infra-sla-observability/actions/workflows/ci.yml/badge.svg)`
+`![CI](https://github.com/figueiredods/proj-2-infra-sla-observability/actions/workflows/ci.yml/badge.svg)`
 (URL assumida: `figueiredods/infra-sla-observability`; ajustar se o repo tiver outro nome.)
 
 ---
@@ -134,7 +134,7 @@ Colar como secção de destaque (substituir a secção de projetos existente ou 
 ```markdown
 ## 🚀 Projeto em destaque
 
-### 📡 [infra-sla-observability](https://github.com/figueiredods/infra-sla-observability)
+### 📡 [proj-2-infra-sla-observability](https://github.com/figueiredods/proj-2-infra-sla-observability)
 
 **Pipeline Medallion de observabilidade de SLA para infraestrutura e telecomunicações.**
 Telemetria horária → qualidade e quarentena → SLA, MTTR/MTBF e penalidades contratuais → SQL Server → Power BI.
@@ -182,16 +182,16 @@ Telemetria horária → qualidade e quarentena → SLA, MTTR/MTBF e penalidades 
 > • **Promoção atómica.** Staging → produção numa única transação com XACT_ABORT ON: ou entra tudo, ou nada muda.
 > • **Dinheiro sem float.** Penalidades em Decimal com arredondamento HALF_UP, recalculadas numa view para detetar divergências.
 >
-> 🧪 96 testes pytest e CI no GitHub Actions com um contentor SQL Server.
+> 🧪 102 testes pytest (incluindo integração real com SQL Server) e CI no GitHub Actions com um contentor SQL Server.
 >
 > Estou em transição para Engenharia de Dados / BI e este é o projeto central do meu portfólio. Feedback de quem trabalha com SLA, observabilidade ou plataformas de dados é muito bem-vindo.
 >
-> 👉 Código e documentação: https://github.com/figueiredods/infra-sla-observability
+> 👉 Código e documentação: https://github.com/figueiredods/proj-2-infra-sla-observability
 >
 > #DataEngineering #PySpark #DeltaLake #SQLServer #PowerBI #BusinessIntelligence #DataQuality #Portfolio
 
 Notas de publicação:
-- Confirmar o URL do repositório depois do push (assumido `figueiredods/infra-sla-observability`).
+- URL do repositório confirmado: `figueiredods/proj-2-infra-sla-observability`.
 - Anexar 1 imagem: diagrama Mermaid renderizado do README ou print do Power BI (quando existir).
 - Nada foi publicado; texto só preparado.
 

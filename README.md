@@ -10,7 +10,7 @@
 ![Delta Lake](https://img.shields.io/badge/Delta%20Lake-4.0-00ADD4?logo=delta&logoColor=white)
 ![SQL Server](https://img.shields.io/badge/SQL%20Server-2022%20%C2%B7%20T--SQL-CC2927?logo=microsoftsqlserver&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![pytest](https://img.shields.io/badge/pytest-96%20passed-0A9EDC?logo=pytest&logoColor=white)
+![pytest](https://img.shields.io/badge/pytest-98%20passed-0A9EDC?logo=pytest&logoColor=white)
 ![Power BI](https://img.shields.io/badge/Power%20BI-Web-F2C811?logo=powerbi&logoColor=black)
 ![GitHub Actions](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)
 
@@ -117,7 +117,7 @@ flowchart LR
 | Armazém | SQL Server 2022 em Docker, T-SQL (schemas `stg` e `gold`) |
 | Carga | JDBC `mssql-jdbc` 12.8 para staging; `pymssql` para a promoção |
 | Visualização | Power BI (views T-SQL ou CSV para o Power BI Web) |
-| Qualidade | pytest (96 testes) · GitHub Actions com contentor SQL Server |
+| Qualidade | pytest (102 testes) · GitHub Actions com contentor SQL Server |
 
 ## 🚀 Como executar
 
@@ -268,7 +268,7 @@ Cálculo em `Decimal`, `ROUND_HALF_UP`, sem pro-rata em meses parciais.
 | Ordem segura e atomicidade da promoção | `test_sql_assets.py`, `test_load_orchestration.py` |
 | Rollback com falha forçada | `test_sqlserver_integration.py` (CI) |
 
-**Estado dos testes:** 96 passed, 4 skipped. Os 4 testes de integração com
+**Estado dos testes:** 98 passed, 4 skipped. Os 4 testes de integração com
 SQL Server precisam de Docker (`make test-sql`) e correm no job de CI.
 
 ## ⚠️ Limitações e trade-offs

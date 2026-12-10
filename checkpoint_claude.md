@@ -19,7 +19,7 @@ Projeto #2 de portfólio (`figueiredods`): pipeline Medallion de SLA sintético 
 - Git: `main` com remote; CI run 48566400995 falhou na integração SQL Server (erro 8117: `MAX()` sobre `bit` em `vw_sla_site_monthly`). Corrigido com `CAST(... AS tinyint)` + teste estático; relatório `./prompts_e_respostas/2026-12-10_14-50_fix_ci_sqlserver_bit_max.md`.
 
 ## 4. Próximos passos exatos
-1. Commit + push da correção `describe_error` (bytes pymssql em `load_audit`, run 48571846397) — local, ainda não commitada; relatório `./prompts_e_respostas/2026-12-10_15-30_ciclo_testes_fix_audit_bytes.md`. Depois confirmar CI verde.
+1. ✅ CI verde no run 48581108125 (commit 831007d): integração SQL Server + Silver. Repo: `figueiredods/proj-2-infra-sla-observability`.
 2. Confirmar job CI `Integração com SQL Server` (os 4 testes skipped); trocar badge pytest estático pelo badge do workflow.
 3. Construir relatório Power BI Web com `dashboard/powerbi/*.csv`; print para README/post.
 4. Colar bloco da secção 4 do relatório no `figueiredods/figueiredods`.
