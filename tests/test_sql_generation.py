@@ -7,7 +7,14 @@ from decimal import Decimal
 import pytest
 
 from load.config import ConfigError, SqlServerConfig, load_env_file, parse_bool
-from load.sqlserver import render_sql, split_batches, sql_literal
+from load.sqlserver import (
+    SqlServerError,
+    describe_error,
+    execute_script,
+    render_sql,
+    split_batches,
+    sql_literal,
+)
 from load.verify import compare_metrics
 
 BASE_ENV = {
@@ -129,3 +136,22 @@ def test_compare_metrics_normalises_decimals() -> None:
     differences = compare_metrics(delta, sql)
     assert len(differences) == 1
     assert "sum_penalty_eur" in differences[0]
+
+
+def test_pymssql_byte_messages_are_decoded_for_audit() -> None:
+    """pymssql devolve (código, bytes UTF-8); o texto auditado tem de ser legível."""
+    raw = "Falha forçada: rollback da promoção.".encode("utf-8")
+
+    class _Cursor:
+        def execute(self, _batch: str) -> None:
+            raise RuntimeError(50003, raw)
+
+    class _Connection:
+        def cursor(self) -> _Cursor:
+            return _Cursor()
+
+    assert describe_error(RuntimeError(50003, raw)) == (
+        "50003 Falha forçada: rollback da promoção."
+    )
+    with pytest.raises(SqlServerError, match="Falha forçada"):
+        execute_script(_Connection(), "SELECT 1;")

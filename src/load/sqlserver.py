@@ -91,6 +91,15 @@ def connect(
         raise SqlServerError(f"Falha de ligação ao SQL Server: {exc}") from exc
 
 
+def describe_error(exc: BaseException) -> str:
+    """Texto legível de um erro pymssql, cuja mensagem chega em `bytes` UTF-8."""
+    parts = [
+        arg.decode("utf-8", errors="replace") if isinstance(arg, bytes) else str(arg)
+        for arg in exc.args
+    ]
+    return " ".join(parts) if parts else str(exc)
+
+
 def execute_script(connection: Any, sql_text: str) -> int:
     """Executa todos os lotes de um script e devolve o número de lotes."""
     batches = split_batches(sql_text)
@@ -103,7 +112,7 @@ def execute_script(connection: Any, sql_text: str) -> int:
         except Exception as exc:  # pymssql.Error sem import rígido
             head = " ".join(batch.split())[:120]
             raise SqlServerError(
-                f"Erro no lote {index} ({head}...): {exc}"
+                f"Erro no lote {index} ({head}...): {describe_error(exc)}"
             ) from exc
     return executed
 
