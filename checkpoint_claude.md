@@ -12,14 +12,14 @@ Projeto #2 de portfólio (`figueiredods`): pipeline Medallion de SLA sintético 
 - Java: Spark 4 exige 17/21. Shell tem sdkman com Java 25 → `Makefile` fixa `JAVA_HOME` no 17. Correr testes com `make test`.
 
 ## 3. Estado dos artefactos
-- Testes (`make test`): **97 passed, 4 skipped** (4 = integração SQL Server, sem Docker local).
+- Testes (`make test`): **98 passed, 4 skipped**; integração local `MSSQL_TEST=1` (Docker): **4/4 passed** (4 = integração SQL Server, sem Docker local).
 - Seed 42: disponibilidade 99,7804 %; 73 episódios (72 terminados); MTTR 259,2 min; cobertura 98,81 %; 6/40 site/mês em breach; 700,00 EUR de penalidades; downtime 18 960 min em todos os grãos.
 - Alterados 2026-12-10: views 20/30/50, `src/export/powerbi_export.py` (novo), `tests/test_powerbi_export.py` (novo), `tests/test_sql_assets.py` (+2), `Makefile`, `README.md` (premium), `dashboard/powerbi/*`.
 - Relatório + bloco perfil GitHub + post LinkedIn: `./prompts_e_respostas/2026-12-10_conclusao_m3_github_linkedin.md`.
 - Git: `main` com remote; CI run 48566400995 falhou na integração SQL Server (erro 8117: `MAX()` sobre `bit` em `vw_sla_site_monthly`). Corrigido com `CAST(... AS tinyint)` + teste estático; relatório `./prompts_e_respostas/2026-12-10_14-50_fix_ci_sqlserver_bit_max.md`.
 
 ## 4. Próximos passos exatos
-1. Confirmar CI verde após push da correção 8117.
+1. Commit + push da correção `describe_error` (bytes pymssql em `load_audit`, run 48571846397) — local, ainda não commitada; relatório `./prompts_e_respostas/2026-12-10_15-30_ciclo_testes_fix_audit_bytes.md`. Depois confirmar CI verde.
 2. Confirmar job CI `Integração com SQL Server` (os 4 testes skipped); trocar badge pytest estático pelo badge do workflow.
 3. Construir relatório Power BI Web com `dashboard/powerbi/*.csv`; print para README/post.
 4. Colar bloco da secção 4 do relatório no `figueiredods/figueiredods`.
