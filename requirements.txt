@@ -1,0 +1,6 @@
+pandas>=2.1
+numpy>=1.26
+pytest>=8.0
+pyspark==4.0.5
+delta-spark==4.0.1
+pymssql>=2.3
