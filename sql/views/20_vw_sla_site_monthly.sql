@@ -14,7 +14,7 @@ WITH month_dim AS (
     SELECT
         [year],
         [month],
-        MAX(is_partial_month) AS is_partial_month
+        CAST(MAX(CAST(is_partial_month AS tinyint)) AS bit) AS is_partial_month
     FROM gold.dim_date
     GROUP BY [year], [month]
 ),
