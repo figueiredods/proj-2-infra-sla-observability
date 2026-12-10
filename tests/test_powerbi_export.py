@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -104,6 +105,7 @@ def _tables() -> dict[str, pd.DataFrame]:
 
 
 def test_invariants_hold_and_reconcile_daily_monthly_episodes() -> None:
+    """Dados coerentes passam as 4 invariantes e os totais coincidem (120 min)."""
     summary = check_invariants(_tables())
     assert summary["eligible_plus_maintenance_1440"] is True
     assert summary["total_downtime_min"] == 120
@@ -112,6 +114,7 @@ def test_invariants_hold_and_reconcile_daily_monthly_episodes() -> None:
 
 
 def test_invariant_1440_violation_aborts() -> None:
+    """eligible + maintenance != 1440 aborta o export."""
     tables = _tables()
     tables["fact_sla_device_daily"].loc[0, "maintenance_min"] = 10
     with pytest.raises(InvariantError, match="1440"):
@@ -119,6 +122,7 @@ def test_invariant_1440_violation_aborts() -> None:
 
 
 def test_daily_vs_monthly_divergence_aborts() -> None:
+    """Downtime mensal diferente da soma diária aborta o export."""
     tables = _tables()
     tables["fact_sla_site_monthly"].loc[0, "downtime_min"] = 91
     with pytest.raises(InvariantError, match="mensais"):
@@ -126,6 +130,7 @@ def test_daily_vs_monthly_divergence_aborts() -> None:
 
 
 def test_daily_vs_episode_divergence_aborts() -> None:
+    """Soma dos episódios diferente do downtime diário aborta o export."""
     tables = _tables()
     tables["fact_outage_episode"].loc[0, "duration_min"] = 61
     with pytest.raises(InvariantError, match="episódios"):
@@ -133,6 +138,7 @@ def test_daily_vs_episode_divergence_aborts() -> None:
 
 
 def test_site_daily_coverage_sums_minutes_and_hours() -> None:
+    """Agregação site/dia soma minutos e calcula a cobertura (36/48 h = 75 %)."""
     daily = build_datasets(_tables())["site_daily_coverage"]
     assert len(daily) == 3
     nov30 = daily[daily["date_key"] == date(2026, 11, 30)].iloc[0]
@@ -143,6 +149,7 @@ def test_site_daily_coverage_sums_minutes_and_hours() -> None:
 
 
 def test_mttr_mtbf_follow_end_and_start_month_rules() -> None:
+    """MTTR conta no mês de fim; MTBF conta falhas pelo mês de início."""
     rel = build_datasets(_tables())["site_monthly_reliability"]
     nov = rel[rel["month_start"] == date(2026, 11, 1)].iloc[0]
     dec = rel[rel["month_start"] == date(2026, 12, 1)].iloc[0]
@@ -157,6 +164,7 @@ def test_mttr_mtbf_follow_end_and_start_month_rules() -> None:
 
 
 def test_contract_penalties_recalculate_tier() -> None:
+    """A faixa é recalculada a partir de dim_penalty_tier e bate com a Gold."""
     pen = build_datasets(_tables())["contract_penalties"]
     assert list(pen["tier_id"]) == [2, 2]
     assert all(pen["is_penalty_consistent"] == 1)
@@ -164,6 +172,7 @@ def test_contract_penalties_recalculate_tier() -> None:
 
 
 def test_penalty_inconsistency_aborts() -> None:
+    """Uma penalidade da Gold diferente do recálculo aborta o export."""
     tables = _tables()
     tables["fact_sla_site_monthly"].loc[1, "penalty_pct"] = Decimal("5.00")
     with pytest.raises(InvariantError, match="penalidade"):
@@ -171,6 +180,7 @@ def test_penalty_inconsistency_aborts() -> None:
 
 
 def test_meeting_target_maps_to_zero_tier() -> None:
+    """Disponibilidade acima da meta mapeia para a faixa 4 (0 %) sem breach."""
     tables = _tables()
     monthly = tables["fact_sla_site_monthly"]
     monthly.loc[1, ["availability_pct", "penalty_pct", "penalty_eur"]] = [
@@ -181,7 +191,8 @@ def test_meeting_target_maps_to_zero_tier() -> None:
     assert pen.iloc[1]["is_breach"] == 0
 
 
-def test_write_datasets_creates_csv_and_manifest(tmp_path) -> None:
+def test_write_datasets_creates_csv_and_manifest(tmp_path: Path) -> None:
+    """Grava os 5 CSV e um manifesto com contagens e invariantes."""
     tables = _tables()
     manifest = write_datasets(
         build_datasets(tables), tmp_path, check_invariants(tables)

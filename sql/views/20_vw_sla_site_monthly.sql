@@ -14,6 +14,8 @@ WITH month_dim AS (
     SELECT
         [year],
         [month],
+        -- SQL Server não aceita MAX sobre bit (erro 8117): converte para
+        -- tinyint, agrega e volta a bit.
         CAST(MAX(CAST(is_partial_month AS tinyint)) AS bit) AS is_partial_month
     FROM gold.dim_date
     GROUP BY [year], [month]
@@ -21,6 +23,8 @@ WITH month_dim AS (
 mttr AS (
     SELECT
         dev.site_id,
+        -- Mês do FIM do episódio. O -1 segundo faz um fim às 00:00 de dia 1
+        -- contar no mês anterior (o episódio terminou nesse mês, à meia-noite).
         CAST(
             DATEADD(month, DATEDIFF(month, 0, DATEADD(second, -1, e.end_ts)), 0)
             AS date
@@ -32,6 +36,8 @@ mttr AS (
     FROM gold.fact_outage_episode AS e
     INNER JOIN gold.dim_device AS dev
         ON dev.device_id = e.device_id
+    -- Episódios censurados (ainda abertos no fim da janela) não têm duração
+    -- real conhecida: entrariam no MTTR com um valor artificialmente baixo.
     WHERE e.is_censored = 0
     GROUP BY
         dev.site_id,
@@ -41,6 +47,7 @@ mttr AS (
         )
 ),
 failures AS (
+    -- MTBF: uma falha = um episódio consolidado, contado no mês de INÍCIO.
     SELECT
         dev.site_id,
         CAST(
@@ -86,6 +93,8 @@ SELECT
     ) AS mtbf_min,
     m.penalty_pct,
     m.penalty_eur
+-- Cada CTE já vem agregada ao grão (site, mês): os LEFT JOIN abaixo são 1:1
+-- e não multiplicam linhas (sem fan-out nas somas de minutos e euros).
 FROM gold.fact_sla_site_monthly AS m
 INNER JOIN gold.dim_site AS s
     ON s.site_id = m.site_id

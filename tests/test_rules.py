@@ -85,24 +85,38 @@ INCIDENT_DEFAULT: dict[str, Any] = {
 def _frame(
     spark: SparkSession, columns: tuple[str, ...], rows: list[dict[str, Any]]
 ) -> DataFrame:
+    """Cria um DataFrame só com colunas `string`, como na Bronze.
+
+    Args:
+        spark: Sessão Spark.
+        columns: Colunas, pela ordem do contrato.
+        rows: Linhas como dicionários; chaves em falta ficam nulas.
+
+    Returns:
+        DataFrame com todas as colunas em texto.
+    """
     schema = ", ".join(f"`{column}` string" for column in columns)
     data = [tuple(row.get(column) for column in columns) for row in rows]
     return spark.createDataFrame(data, schema=schema)
 
 
 def _telemetry(spark: SparkSession, **overrides: Any) -> DataFrame:
+    """Uma linha de telemetria válida com os campos indicados alterados."""
     return _frame(spark, TELEMETRY_COLUMNS, [{**TELEMETRY_DEFAULT, **overrides}])
 
 
 def _incident(spark: SparkSession, **overrides: Any) -> DataFrame:
+    """Uma linha de incidente válida com os campos indicados alterados."""
     return _frame(spark, INCIDENT_COLUMNS, [{**INCIDENT_DEFAULT, **overrides}])
 
 
 def _reasons(frame: DataFrame) -> list[list[str]]:
+    """Códigos `reasons` de cada linha, ordenados para comparação estável."""
     return [sorted(row["reasons"]) for row in frame.collect()]
 
 
 def _assert_single_code(frame: DataFrame, code: str, rows: int = 1) -> None:
+    """Garante `rows` linhas rejeitadas, cada uma só com o código `code`."""
     collected = frame.collect()
     assert len(collected) == rows
     for row in collected:
@@ -110,6 +124,7 @@ def _assert_single_code(frame: DataFrame, code: str, rows: int = 1) -> None:
 
 
 def test_null_required(spark: SparkSession) -> None:
+    """Chave primária vazia -> NULL_REQUIRED."""
     result = split_table(
         _telemetry(spark, telemetry_id=""), "fact_telemetry_hourly", REFERENCES
     )
@@ -118,6 +133,7 @@ def test_null_required(spark: SparkSession) -> None:
 
 
 def test_schema_cast(spark: SparkSession) -> None:
+    """Texto numa coluna numérica -> SCHEMA_CAST."""
     result = split_table(
         _telemetry(spark, cpu_pct="abc"), "fact_telemetry_hourly", REFERENCES
     )
@@ -126,6 +142,7 @@ def test_schema_cast(spark: SparkSession) -> None:
 
 
 def test_out_of_range(spark: SparkSession) -> None:
+    """CPU > 100 % e latência negativa -> OUT_OF_RANGE."""
     frame = _frame(
         spark,
         TELEMETRY_COLUMNS,
@@ -140,6 +157,7 @@ def test_out_of_range(spark: SparkSession) -> None:
 
 
 def test_orphan_key(spark: SparkSession) -> None:
+    """Equipamento inexistente na dimensão -> ORPHAN_KEY."""
     result = split_table(
         _telemetry(spark, device_id="DEV-9999"), "fact_telemetry_hourly", REFERENCES
     )
@@ -148,6 +166,7 @@ def test_orphan_key(spark: SparkSession) -> None:
 
 
 def test_site_mismatch(spark: SparkSession) -> None:
+    """Equipamento reportado noutro site conhecido -> SITE_MISMATCH."""
     result = split_table(
         _telemetry(spark, site_id="SITE-002"), "fact_telemetry_hourly", REFERENCES
     )
@@ -156,6 +175,7 @@ def test_site_mismatch(spark: SparkSession) -> None:
 
 
 def test_bad_enum(spark: SparkSession) -> None:
+    """Estado fora do domínio -> BAD_ENUM."""
     result = split_table(
         _telemetry(spark, availability_state="sleeping"),
         "fact_telemetry_hourly",
@@ -166,6 +186,7 @@ def test_bad_enum(spark: SparkSession) -> None:
 
 
 def test_status_conflict(spark: SparkSession) -> None:
+    """`missing` com métricas ou `ok` sem métricas -> STATUS_CONFLICT."""
     frame = _frame(
         spark,
         TELEMETRY_COLUMNS,
@@ -180,6 +201,7 @@ def test_status_conflict(spark: SparkSession) -> None:
 
 
 def test_bad_window(spark: SparkSession) -> None:
+    """Fim antes do início ou duração incoerente -> BAD_WINDOW."""
     frame = _frame(
         spark,
         INCIDENT_COLUMNS,
@@ -194,6 +216,7 @@ def test_bad_window(spark: SparkSession) -> None:
 
 
 def test_bad_timestamp(spark: SparkSession) -> None:
+    """Mensagem emitida antes da medição -> BAD_TIMESTAMP."""
     result = split_table(
         _telemetry(spark, emitted_ts="2026-11-08 23:55:00"),
         "fact_telemetry_hourly",
@@ -204,6 +227,7 @@ def test_bad_timestamp(spark: SparkSession) -> None:
 
 
 def test_reasons_aggregate_and_columns_preserved(spark: SparkSession) -> None:
+    """Vários defeitos na mesma linha geram vários códigos; colunas mantêm-se texto."""
     result = split_table(
         _telemetry(
             spark,
@@ -224,6 +248,7 @@ def test_reasons_aggregate_and_columns_preserved(spark: SparkSession) -> None:
 
 
 def test_dimensions_are_validated_first(spark: SparkSession) -> None:
+    """Factos que apontam para dimensões rejeitadas são rejeitados em cascata."""
     site_columns = (
         "site_id",
         "site_name",
@@ -322,6 +347,7 @@ def test_dimensions_are_validated_first(spark: SparkSession) -> None:
 
 
 def test_site_mismatch_requires_known_site(spark: SparkSession) -> None:
+    """Site desconhecido é ORPHAN_KEY e não SITE_MISMATCH."""
     # Site inexistente é ORPHAN_KEY; só há SITE_MISMATCH se o site existir.
     result = split_table(
         _telemetry(spark, site_id="SITE-999"), "fact_telemetry_hourly", REFERENCES
@@ -333,6 +359,7 @@ def test_site_mismatch_requires_known_site(spark: SparkSession) -> None:
 
 
 def test_empty_references_abort_the_job(spark: SparkSession) -> None:
+    """Dimensões sem linhas válidas abortam em vez de desligar ORPHAN_KEY."""
     empty_sites = spark.createDataFrame([], schema="site_id string")
     empty_devices = spark.createDataFrame([], schema="device_id string, site_id string")
 
@@ -345,17 +372,20 @@ def test_empty_references_abort_the_job(spark: SparkSession) -> None:
 
 @pytest.fixture(scope="module")
 def bronze_available() -> None:
+    """Salta o teste se a Bronze real (`make generate`) não existir."""
     if not (BRONZE_DIR / "fact_telemetry_hourly.csv").is_file():
         pytest.skip("Massa Bronze indisponível; corre `make generate` primeiro.")
 
 
 def _count_by_reason(frame: DataFrame, code: str) -> int:
+    """Número de linhas cujo array `reasons` contém `code`."""
     return frame.filter(F.array_contains(F.col("reasons"), code)).count()
 
 
 def test_real_bronze_reason_counts(
     spark: SparkSession, bronze_available: None
 ) -> None:
+    """Na Bronze seed 42 cada erro injetado é apanhado pela regra esperada."""
     results = validate_bronze_tables(
         {
             "dim_site": spark.read.option("header", True)
@@ -386,6 +416,7 @@ def test_real_bronze_reason_counts(
 
 
 def test_incident_business_fields_are_required(spark: SparkSession) -> None:
+    """Severidade, categoria e classe de disponibilidade são obrigatórias."""
     # Sem classe de disponibilidade não se calcula indisponibilidade; sem
     # severidade/categoria o incidente não é reportável.
     for column in ("severity", "category", "availability_class"):
@@ -397,6 +428,7 @@ def test_incident_business_fields_are_required(spark: SparkSession) -> None:
 
 
 def test_site_sla_target_is_required_and_validated(spark: SparkSession) -> None:
+    """A meta de SLA do site é obrigatória e tem de estar em [0, 100]."""
     site_columns = (
         "site_id",
         "site_name",

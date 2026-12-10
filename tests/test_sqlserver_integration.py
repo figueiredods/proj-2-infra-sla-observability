@@ -12,7 +12,9 @@ antes) e verificam:
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pyspark.sql import SparkSession
@@ -36,11 +38,13 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def config() -> SqlServerConfig:
+    """Config lida do ambiente (variáveis MSSQL_* do CI ou `.env`)."""
     return SqlServerConfig.from_env()
 
 
 @pytest.fixture(scope="module")
-def load_spark(config: SqlServerConfig):
+def load_spark(config: SqlServerConfig) -> SparkSession:
+    """Sessão Spark com o driver JDBC; para a sessão partilhada, que não o tem."""
     active = SparkSession.getActiveSession()
     if active is not None:
         active.stop()
@@ -48,14 +52,16 @@ def load_spark(config: SqlServerConfig):
 
 
 @pytest.fixture(scope="module")
-def prepared(config: SqlServerConfig, load_spark) -> None:
+def prepared(config: SqlServerConfig, load_spark: SparkSession) -> None:
+    """Aplica o DDL uma vez; salta se ainda não houver Gold."""
     if not (Path(DEFAULT_GOLD_DIR) / "fact_sla_device_daily").is_dir():
         pytest.skip("Sem dados Gold; corre `make gold` primeiro.")
     apply_ddl(config)
 
 
 @pytest.fixture()
-def connection(config: SqlServerConfig, prepared):
+def connection(config: SqlServerConfig, prepared: None) -> Iterator[Any]:
+    """Ligação pymssql por teste, sempre fechada no fim."""
     conn = connect(config)
     try:
         yield conn
@@ -63,7 +69,10 @@ def connection(config: SqlServerConfig, prepared):
         conn.close()
 
 
-def test_load_and_parity(config, load_spark, prepared) -> None:
+def test_load_and_parity(
+    config: SqlServerConfig, load_spark: SparkSession, prepared: None
+) -> None:
+    """Carga completa e paridade de contagens e somas Delta = SQL Server."""
     summary = load_gold_to_sqlserver(config=config, spark=load_spark)
     assert summary["tables"]["fact_sla_device_daily"] == 6000
     assert summary["tables"]["fact_sla_site_monthly"] == 40
@@ -74,14 +83,26 @@ def test_load_and_parity(config, load_spark, prepared) -> None:
     assert parity["tables"] == len(GOLD_TABLES)
 
 
-def test_second_load_is_idempotent(config, load_spark, prepared, connection) -> None:
+def test_second_load_is_idempotent(
+    config: SqlServerConfig,
+    load_spark: SparkSession,
+    prepared: None,
+    connection: Any,
+) -> None:
+    """Uma segunda carga deixa as métricas exatamente iguais."""
     before = sql_metrics(connection, GOLD_TABLES)
     load_gold_to_sqlserver(config=config, spark=load_spark)
     after = sql_metrics(connection, GOLD_TABLES)
     assert before == after
 
 
-def test_forced_failure_rolls_back(config, load_spark, prepared, connection) -> None:
+def test_forced_failure_rolls_back(
+    config: SqlServerConfig,
+    load_spark: SparkSession,
+    prepared: None,
+    connection: Any,
+) -> None:
+    """Falha forçada na promoção: rollback total e auditoria `failed`."""
     before = sql_metrics(connection, GOLD_TABLES)
     with pytest.raises(SqlServerError, match="Falha forçada|rollback|Erro"):
         load_gold_to_sqlserver(
@@ -100,7 +121,8 @@ def test_forced_failure_rolls_back(config, load_spark, prepared, connection) -> 
     assert int(failed) >= 1
 
 
-def test_views_are_queryable_and_coherent(connection) -> None:
+def test_views_are_queryable_and_coherent(connection: Any) -> None:
+    """As 6 views respondem e as invariantes valem no SQL Server."""
     for view in (
         "vw_sla_site_daily",
         "vw_sla_site_monthly",

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pyspark.sql import SparkSession
 
 from transform.reader import BronzeSchemaError, read_bronze_table
 from transform.schemas import BRONZE_HEADERS, LINEAGE_COLUMNS
@@ -18,10 +19,12 @@ DIM_SITE_ROWS = (
 
 
 def _write_csv(path: Path, header: tuple[str, ...], rows: tuple[str, ...]) -> None:
+    """Escreve um CSV com o cabeçalho e as linhas (já em texto) indicados."""
     path.write_text("\n".join([",".join(header), *rows]) + "\n", encoding="utf-8")
 
 
 def _write_manifest(path: Path, batch_id: str = "batch-2026-12-08") -> None:
+    """Escreve um manifesto mínimo com seed e batch_id."""
     path.write_text(
         json.dumps({"seed": 42, "batch_id": batch_id}), encoding="utf-8"
     )
@@ -29,12 +32,23 @@ def _write_manifest(path: Path, batch_id: str = "batch-2026-12-08") -> None:
 
 @pytest.fixture()
 def bronze_dir(tmp_path: Path) -> Path:
+    """Pasta Bronze vazia e isolada por teste."""
     directory = tmp_path / "bronze"
     directory.mkdir()
     return directory
 
 
 def _prepare(bronze_dir: Path, header: tuple[str, ...], rows: tuple[str, ...]) -> tuple[Path, Path]:
+    """Prepara `dim_site.csv` e o manifesto numa pasta Bronze.
+
+    Args:
+        bronze_dir: Pasta de destino.
+        header: Cabeçalho a escrever (válido ou propositadamente inválido).
+        rows: Linhas de dados.
+
+    Returns:
+        `(pasta Bronze, caminho do manifesto)`.
+    """
     _write_csv(bronze_dir / "dim_site.csv", header, rows)
     manifest = bronze_dir / "_manifest.json"
     _write_manifest(manifest)
@@ -59,7 +73,7 @@ def _prepare(bronze_dir: Path, header: tuple[str, ...], rows: tuple[str, ...]) -
     ],
 )
 def test_invalid_header_fails(
-    spark,
+    spark: SparkSession,
     bronze_dir: Path,
     header: tuple[str, ...],
     expected_fragment: str,
@@ -77,7 +91,7 @@ def test_invalid_header_fails(
     assert expected_fragment in str(error.value)
 
 
-def test_lineage_metadata_is_added(spark, bronze_dir: Path) -> None:
+def test_lineage_metadata_is_added(spark: SparkSession, bronze_dir: Path) -> None:
     """`source_file`, `batch_id` e `ingest_ts` são adicionados corretamente."""
     bronze, manifest = _prepare(bronze_dir, DIM_SITE_HEADER, DIM_SITE_ROWS)
     frame = read_bronze_table(spark, "dim_site", bronze, manifest)

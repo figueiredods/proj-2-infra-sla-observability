@@ -6,6 +6,7 @@
 USE infra_sla;
 GO
 
+-- Guard IF ... IS NULL: o script pode correr várias vezes sem erro.
 IF OBJECT_ID(N'gold.fact_incident', N'U') IS NULL
 BEGIN
     CREATE TABLE gold.fact_incident (
@@ -41,6 +42,8 @@ BEGIN
             CONSTRAINT ck_episode_duration CHECK (duration_min >= 0),
         is_censored   bit          NOT NULL
             CONSTRAINT ck_episode_censored CHECK (is_censored IN (0, 1)),
+        -- Episódios já fundidos na Gold: um equipamento não tem dois a
+        -- começar no mesmo instante.
         CONSTRAINT pk_fact_outage_episode PRIMARY KEY (device_id, start_ts),
         CONSTRAINT ck_episode_window CHECK (end_ts > start_ts)
     );
@@ -66,6 +69,7 @@ BEGIN
             CONSTRAINT ck_daily_ok CHECK (ok_hours BETWEEN 0 AND 24),
         CONSTRAINT pk_fact_sla_device_daily PRIMARY KEY (device_id, date_key),
         CONSTRAINT ck_daily_downtime_le_eligible CHECK (downtime_min <= eligible_min),
+        -- Invariante central do projeto: cada equipamento/dia fecha 1440 min.
         CONSTRAINT ck_daily_minutes_reconcile CHECK (eligible_min + maintenance_min = 1440)
     );
 END

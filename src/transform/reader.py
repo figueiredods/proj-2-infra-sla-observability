@@ -17,6 +17,17 @@ class BronzeSchemaError(ValueError):
 
 
 def _read_manifest(manifest_path: str | Path) -> dict:
+    """Lê o `_manifest.json` escrito pelo gerador Bronze.
+
+    Args:
+        manifest_path: Caminho do manifesto.
+
+    Returns:
+        Conteúdo do manifesto como dicionário.
+
+    Raises:
+        FileNotFoundError: Se o manifesto não existir.
+    """
     path = Path(manifest_path)
     if not path.is_file():
         raise FileNotFoundError(f"Manifesto Bronze não encontrado: {path}")
@@ -24,6 +35,19 @@ def _read_manifest(manifest_path: str | Path) -> dict:
 
 
 def _validate_header(table_name: str, actual: tuple[str, ...]) -> None:
+    """Compara o cabeçalho lido com o contrato da Bronze.
+
+    A comparação é estrita (mesmas colunas, mesma ordem): um CSV com colunas
+    trocadas seria lido sem erro mas com valores nas colunas erradas.
+
+    Args:
+        table_name: Tabela Bronze.
+        actual: Colunas lidas do CSV, pela ordem do ficheiro.
+
+    Raises:
+        BronzeSchemaError: Com o detalhe das colunas ausentes, extra ou fora
+            de ordem.
+    """
     expected = expected_header(table_name)
     if actual == expected:
         return
@@ -57,11 +81,28 @@ def read_bronze_table(
     - Colunas ausentes, extra ou fora de ordem falham o job imediatamente.
     - Adiciona linhagem: `source_file`, `batch_id` (do manifesto) e
       `ingest_ts` (`current_timestamp()` em UTC).
+
+    Args:
+        spark: Sessão Spark ativa.
+        table_name: Tabela Bronze (ex.: `fact_incident`).
+        bronze_dir: Pasta com os CSV.
+        manifest_path: Manifesto com o `batch_id`.
+
+    Returns:
+        DataFrame com as colunas originais em texto e as 3 colunas de linhagem.
+
+    Raises:
+        FileNotFoundError: Se o CSV ou o manifesto não existirem.
+        BronzeSchemaError: Se o cabeçalho divergir ou faltar `batch_id`.
     """
     csv_path = Path(bronze_dir) / f"{table_name}.csv"
     if not csv_path.is_file():
         raise FileNotFoundError(f"Ficheiro Bronze não encontrado: {csv_path}")
 
+    # Sem inferência: um "ERR" numa coluna numérica não pode virar nulo em
+    # silêncio. A conversão de tipos é feita depois, com regras explícitas
+    # (SCHEMA_CAST) que mandam a linha para quarentena.
+    # `enforceSchema=False` faz o Spark validar o cabeçalho contra o ficheiro.
     raw = (
         spark.read.option("header", True)
         .option("inferSchema", False)

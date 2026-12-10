@@ -41,20 +41,40 @@ INCIDENT_COLUMNS = (
 def _frame(
     spark: SparkSession, columns: tuple[str, ...], rows: list[dict[str, Any]]
 ) -> DataFrame:
+    """Cria um DataFrame só com colunas `string`, como na Bronze.
+
+    Args:
+        spark: Sessão Spark.
+        columns: Colunas, pela ordem do contrato.
+        rows: Linhas como dicionários; chaves em falta ficam nulas.
+
+    Returns:
+        DataFrame com todas as colunas em texto.
+    """
     schema = ", ".join(f"`{column}` string" for column in columns)
     data = [tuple(row.get(column) for column in columns) for row in rows]
     return spark.createDataFrame(data, schema=schema)
 
 
 def _telemetry(spark: SparkSession, rows: list[dict[str, Any]]) -> DataFrame:
+    """Frame de telemetria a partir de linhas de teste."""
     return _frame(spark, TELEMETRY_COLUMNS, rows)
 
 
 def _incident(spark: SparkSession, rows: list[dict[str, Any]]) -> DataFrame:
+    """Frame de incidentes a partir de linhas de teste."""
     return _frame(spark, INCIDENT_COLUMNS, rows)
 
 
 def _telemetry_row(**overrides: Any) -> dict[str, Any]:
+    """Linha de telemetria válida, com os campos indicados substituídos.
+
+    Args:
+        **overrides: Campos a alterar em relação à linha base.
+
+    Returns:
+        Dicionário com todas as colunas de telemetria.
+    """
     base: dict[str, Any] = {
         "telemetry_id": "TEL-0000001",
         "device_id": "DEV-0001",
@@ -73,6 +93,14 @@ def _telemetry_row(**overrides: Any) -> dict[str, Any]:
 
 
 def _incident_row(**overrides: Any) -> dict[str, Any]:
+    """Linha de incidente válida, com os campos indicados substituídos.
+
+    Args:
+        **overrides: Campos a alterar em relação à linha base.
+
+    Returns:
+        Dicionário com todas as colunas de incidente.
+    """
     base: dict[str, Any] = {
         "incident_id": "INC-00001",
         "device_id": "DEV-0001",
@@ -90,6 +118,7 @@ def _incident_row(**overrides: Any) -> dict[str, Any]:
 
 
 def test_telemetry_keeps_latest_emitted_ts(spark: SparkSession) -> None:
+    """Na mesma hora/equipamento fica a mensagem com `emitted_ts` mais recente."""
     frame = _telemetry(
         spark,
         [
@@ -107,6 +136,7 @@ def test_telemetry_keeps_latest_emitted_ts(spark: SparkSession) -> None:
 
 
 def test_telemetry_tiebreak_is_deterministic(spark: SparkSession) -> None:
+    """Com `emitted_ts` empatado, o hash escolhe sempre a mesma linha."""
     # Mesmo emitted_ts: o desempate por hash mantém exatamente uma linha.
     frame = _telemetry(
         spark,
@@ -123,6 +153,7 @@ def test_telemetry_tiebreak_is_deterministic(spark: SparkSession) -> None:
 
 
 def test_telemetry_without_event_ts_is_not_dropped(spark: SparkSession) -> None:
+    """Linhas com chave incompleta passam intactas (nada desaparece em silêncio)."""
     # Chave incompleta: a deduplicação não pode agrupar nem eliminar estas linhas.
     frame = _telemetry(
         spark,
@@ -142,6 +173,7 @@ def test_telemetry_without_event_ts_is_not_dropped(spark: SparkSession) -> None:
 
 
 def test_incident_exact_duplicates_are_collapsed(spark: SparkSession) -> None:
+    """Três cópias idênticas de um incidente ficam reduzidas a uma."""
     frame = _incident(
         spark,
         [
@@ -158,6 +190,7 @@ def test_incident_exact_duplicates_are_collapsed(spark: SparkSession) -> None:
 
 
 def test_incident_conflict_goes_to_quarantine(spark: SparkSession) -> None:
+    """Payloads divergentes do mesmo `incident_id` vão todos para quarentena."""
     frame = _incident(
         spark,
         [

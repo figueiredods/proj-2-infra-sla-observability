@@ -41,11 +41,13 @@ def generated() -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
 
 @pytest.fixture(scope="module")
 def dataset(generated: tuple[dict[str, pd.DataFrame], dict[str, Any]]) -> dict[str, pd.DataFrame]:
+    """Tabelas Bronze geradas (com erros injetados)."""
     return generated[0]
 
 
 @pytest.fixture(scope="module")
 def manifest(generated: tuple[dict[str, pd.DataFrame], dict[str, Any]]) -> dict[str, Any]:
+    """Manifesto da geração (seed, contagens e erros injetados)."""
     return generated[1]
 
 
