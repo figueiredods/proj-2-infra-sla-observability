@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Sequence
@@ -83,6 +84,8 @@ def get_spark_session(
         return active
 
     _ensure_java_home()
+    # Os workers usam o mesmo Python do driver (.venv), não o python3 do PATH.
+    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     # Evita que o Spark tente resolver o hostname da máquina (lento ou
     # falhado em redes de escritório/VPN); tudo corre em local.
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
